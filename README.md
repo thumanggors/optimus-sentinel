@@ -17,12 +17,20 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 ## Kebutuhan
 
 - Go sesuai versi di `go.mod`, untuk build.
+- Node.js 24, hanya untuk build dashboard.
 - smartmontools, dipasang terpisah. Program ini tidak membawa atau memasangnya.
 - Hak Administrator (Windows) atau root (Linux), karena akses SMART umumnya membutuhkannya.
 
 `smartctl` ikut berjalan dengan hak admin. Karena itu file dan foldernya sebaiknya hanya bisa ditulis oleh admin. Program meminta path absolut dan tidak mencari di `PATH`. `run` menolak `smartctl` yang bisa diubah pengguna biasa, sedangkan `once` tidak memeriksa izin filenya.
 
 ## Build
+
+Dashboard dibuat lebih dulu, karena ikut disertakan ke dalam program. Tanpa langkah ini program tetap bisa di-build, tetapi `/` menjawab bahwa dashboard belum disertakan.
+
+```
+npm --prefix web ci
+npm --prefix web run build
+```
 
 Windows:
 
@@ -36,6 +44,14 @@ Linux, dari Git Bash atau shell Linux:
 ```
 GOOS=linux CGO_ENABLED=0 go build -o dist/sentineld ./cmd/sentineld
 ```
+
+Untuk mencoba dashboard dengan data contoh, tanpa service dan tanpa membaca drive:
+
+```
+go run ./internal/devserver
+```
+
+Perintah itu menampilkan URL untuk dibuka di browser. Datanya disimpan di folder sementara, yang dihapus saat dihentikan dengan `q` lalu Enter, atau Ctrl+C. `--empty` memulai tanpa drive, `--port` memilih port.
 
 ## Folder data
 

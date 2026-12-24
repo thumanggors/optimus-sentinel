@@ -180,7 +180,6 @@ func TestAuthentication(t *testing.T) {
 	}{
 		{"no credentials", "GET", "/api/drives", testHost, "", "", 401},
 		{"unknown path", "GET", "/api/nothing", testHost, "", "", 401},
-		{"root", "GET", "/", testHost, "", "", 401},
 		{"wrong token", "GET", "/api/drives", testHost, "", "Bearer wrong", 401},
 		{"empty token", "GET", "/api/drives", testHost, "", "Bearer ", 401},
 		{"other scheme", "GET", "/api/drives", testHost, "", "Basic " + testToken, 401},
@@ -209,7 +208,7 @@ func TestAuthentication(t *testing.T) {
 		{"write with session, foreign origin", "PUT", rating, testHost, "http://evil.test", fromCode, 403},
 		{"new code with a session from a proof", "POST", "/api/session/code", testHost, "", proven, 200},
 		{"new code with a session from a code", "POST", "/api/session/code", testHost, testOrigin, fromCode, 403},
-		{"old session address", "GET", "/session?code=" + e.code(), testHost, "", "", 401},
+		{"old session address", "GET", "/session?code=" + e.code(), testHost, "", "", 404},
 		{"hello, rebound host", "POST", "/api/session/hello", "evil.test", "", "", 403},
 		{"hello, foreign origin", "POST", "/api/session/hello", testHost, "http://evil.test", "", 403},
 		{"session, rebound host", "POST", "/api/session", "evil.test", "", "", 403},

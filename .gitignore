@@ -4,3 +4,7 @@ dist/
 *.db-shm
 *.bak-*
 testdata/private/
+node_modules/
+!web/dist/
+web/dist/*
+!web/dist/.gitkeep

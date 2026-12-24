@@ -1,6 +1,6 @@
-// Package api serves the stored data and the settings over HTTP to programs and
-// pages on this machine. The service behind it runs as SYSTEM or root, so no
-// request is trusted, and none can name a program, a device or a file.
+// Package api serves the dashboard, the stored data and the settings over HTTP to
+// programs and pages on this machine. The service behind it runs as SYSTEM or root,
+// so no request is trusted, and none can name a program, a device or a file.
 package api
 
 import (
@@ -91,12 +91,13 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/session", s.openSession)
 	mux.HandleFunc("POST /api/session/code", s.sessionCode)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, http.StatusNotFound, "alamat atau metode tidak dikenal")
+		fail(w, http.StatusNotFound, unknownAddress)
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -109,6 +110,10 @@ func New(d Deps) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			static(w, r)
+			return
+		}
 
 		// These two are how a client gets its credentials. Without a token, anyone could
 		// prove to know it.
@@ -542,10 +547,11 @@ func (s *server) sessionCode(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	tooLarge   = "isi permintaan melebihi 64 KiB"
-	noDrive    = "drive tidak ditemukan"
-	stopped    = "permintaan dihentikan sebelum selesai"
-	cannotOpen = "webhook tersimpan tetapi tidak bisa dibuka oleh akun service ini, isi ulang URL dan rahasianya bersama-sama"
+	unknownAddress = "alamat atau metode tidak dikenal"
+	tooLarge       = "isi permintaan melebihi 64 KiB"
+	noDrive        = "drive tidak ditemukan"
+	stopped        = "permintaan dihentikan sebelum selesai"
+	cannotOpen     = "webhook tersimpan tetapi tidak bisa dibuka oleh akun service ini, isi ulang URL dan rahasianya bersama-sama"
 )
 
 // decode reads the JSON body into v, or answers the request. The decoder's
