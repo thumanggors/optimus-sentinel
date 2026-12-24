@@ -47,7 +47,7 @@ func TestCheckTreeRejectsPlantedEntry(t *testing.T) {
 		if path == planted {
 			return false, fmt.Errorf("%w: milik pengguna", ErrInsecure)
 		}
-		return path != planted, nil
+		return true, nil
 	})
 	if !errors.Is(err, ErrInsecure) || !strings.Contains(err.Error(), "config.json") {
 		t.Errorf("err = %v", err)
@@ -56,10 +56,6 @@ func TestCheckTreeRejectsPlantedEntry(t *testing.T) {
 
 func TestCheckTreeVanishingEntries(t *testing.T) {
 	root := t.TempDir()
-	wal := filepath.Join(root, "sentinel.db-wal")
-	if err := os.WriteFile(wal, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	gone := func(target string) func(string) (bool, error) {
 		return func(path string) (bool, error) {
 			if path == target {
@@ -68,8 +64,17 @@ func TestCheckTreeVanishingEntries(t *testing.T) {
 			return path == root, nil
 		}
 	}
-	if err := checkTree(root, gone(wal)); err != nil {
-		t.Errorf("a file removed during the check: %v", err)
+	for name, ok := range map[string]bool{
+		"sentinel.db-wal": true, "sentinel.db-shm": true, "sentinel.db-journal": true,
+		"sentinel.db": false, "config.json": false,
+	} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkTree(root, gone(path)); (err == nil) != ok {
+			t.Errorf("%s removed during the check: %v", name, err)
+		}
 	}
 	if err := checkTree(root, gone(root)); err == nil {
 		t.Error("a missing data folder passed")

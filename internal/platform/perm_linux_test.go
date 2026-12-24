@@ -63,6 +63,26 @@ func TestSecureDataDirCreates(t *testing.T) {
 	}
 }
 
+func TestCheckAncestorMode(t *testing.T) {
+	for _, tc := range []struct {
+		uid  uint32
+		mode fs.FileMode
+		ok   bool
+	}{
+		{0, 0o755, true},
+		{0, 0o777 | fs.ModeSticky, true},
+		{0, 0o777, false},
+		{0, 0o775, false},
+		{1000, 0o755, false},
+		{1000, 0o777 | fs.ModeSticky, false},
+	} {
+		err := checkAncestorMode(tc.uid, tc.mode)
+		if tc.ok && err != nil || !tc.ok && !errors.Is(err, ErrInsecure) {
+			t.Errorf("checkAncestorMode(%d, %v) = %v", tc.uid, tc.mode, err)
+		}
+	}
+}
+
 func TestSymlinkIsRejected(t *testing.T) {
 	base := t.TempDir()
 	for name, target := range map[string]string{"dir": "/usr", "dangling": filepath.Join(base, "none")} {
@@ -70,24 +90,55 @@ func TestSymlinkIsRejected(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
+		if err := checkTree(link, inspect); !errors.Is(err, ErrInsecure) || !strings.Contains(err.Error(), "berupa symlink") {
+			t.Errorf("%s: err = %v", link, err)
+		}
 		for _, p := range []string{link, link + "/"} {
-			if err := SecureDataDir(p); !errors.Is(err, ErrInsecure) || !strings.Contains(err.Error(), "berupa symlink") {
+			if err := SecureDataDir(p); !errors.Is(err, ErrInsecure) {
 				t.Errorf("%s: err = %v", p, err)
 			}
 		}
 	}
 }
 
+func TestCheckAdminOnlyAcceptsSystemShell(t *testing.T) {
+	// Often reached through two links: /bin to /usr/bin, and sh to dash.
+	if err := CheckAdminOnly("/bin/sh"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestCheckAdminOnlyRejectsUnsafeLinkLocation(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o777); err != nil {
+	base := t.TempDir()
+	open := filepath.Join(base, "open")
+	if err := os.Mkdir(open, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "smartctl")
-	if err := os.Symlink("/bin/sh", link); err != nil {
+	if err := os.Chmod(open, 0o777); err != nil { // the umask removed bits
 		t.Fatal(err)
 	}
-	if err := CheckAdminOnly(link); !errors.Is(err, ErrInsecure) {
-		t.Errorf("err = %v", err)
+	direct := filepath.Join(open, "smartctl")
+	if err := os.Symlink("/bin/sh", direct); err != nil {
+		t.Fatal(err)
+	}
+	// Only the second link of the chain is in the unsafe folder.
+	chained := filepath.Join(base, "smartctl")
+	if err := os.Symlink("open/smartctl", chained); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{direct, chained} {
+		if err := CheckAdminOnly(p); !errors.Is(err, ErrInsecure) {
+			t.Errorf("%s: err = %v", p, err)
+		}
+	}
+}
+
+func TestResolveRejectsLinkLoop(t *testing.T) {
+	loop := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAdminOnly(loop); err == nil {
+		t.Error("a link loop passed")
 	}
 }
