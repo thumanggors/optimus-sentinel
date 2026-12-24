@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -98,6 +99,8 @@ type settings struct {
 	channels []string
 	notifier app.Notifier // nil = hookErr tells why
 	hookErr  error
+
+	sealedURL, sealedSecret []byte // as in the config, to notice a change
 }
 
 type service struct {
@@ -110,6 +113,7 @@ type service struct {
 
 	current atomic.Pointer[settings]
 	changed chan struct{} // holds a value after current was replaced
+	newHook atomic.Bool   // the webhook changed and send has yet to notice
 }
 
 // Run monitors until ctx is cancelled, and then returns nil within 10 seconds. An
@@ -278,7 +282,11 @@ func (s *service) reload() {
 		s.log.printf("pengaturan baru tidak bisa dimuat, pengaturan lama tetap dipakai: %v", err)
 		return
 	}
+	old := s.current.Load()
 	s.use(c)
+	if old != nil && !(bytes.Equal(old.sealedURL, c.WebhookURL) && bytes.Equal(old.sealedSecret, c.WebhookSecret)) {
+		s.newHook.Store(true) // after use, so that send finds the new webhook
+	}
 	select {
 	case s.changed <- struct{}{}:
 	default: // the monitoring has yet to notice the change before
@@ -287,7 +295,8 @@ func (s *service) reload() {
 
 // use makes c the current settings.
 func (s *service) use(c config.Config) {
-	next := &settings{interval: time.Duration(c.IntervalMinutes) * s.minute, channels: []string{"desktop"}, hookErr: errNoWebhook}
+	next := &settings{interval: time.Duration(c.IntervalMinutes) * s.minute, channels: []string{"desktop"}, hookErr: errNoWebhook,
+		sealedURL: c.WebhookURL, sealedSecret: c.WebhookSecret}
 	state := "tidak aktif"
 	switch {
 	case len(c.WebhookURL) > 0 && len(c.WebhookSecret) > 0:
@@ -439,7 +448,17 @@ func (s *service) send(ctx context.Context) {
 	}}
 	last := ""
 	for {
-		err := app.Safely(func() error { return d.Once(ctx) })
+		err := app.Safely(func() error {
+			// Not done by reload: an attempt at the old webhook that is under way
+			// would postpone its alert afterwards.
+			var err error
+			if s.newHook.Swap(false) {
+				if err = d.DueNow(); err != nil {
+					s.newHook.Store(true)
+				}
+			}
+			return errors.Join(err, d.Once(ctx))
+		})
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return
 		}

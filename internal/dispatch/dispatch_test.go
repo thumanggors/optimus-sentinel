@@ -402,3 +402,31 @@ func TestRepairedWebhookGetsTheAlert(t *testing.T) {
 	e.once(false)
 	e.wantRow("w1", "2, sent")
 }
+
+func TestDueNow(t *testing.T) {
+	e := newEnv(t)
+	e.add("sent", alert.Warning, "webhook")
+	e.once(false)
+	e.add("late", alert.Warning, "webhook")
+	e.add("held", alert.Warning, "webhook")
+	e.err = errDown
+	e.exec(`CREATE TRIGGER x BEFORE UPDATE ON outbox WHEN old.rule_id = 'held' BEGIN SELECT RAISE(ABORT, 'disk'); END`)
+	e.once(true)
+	e.exec(`DROP TRIGGER x`)
+	if got := e.row("late"); got != "1, due 1m0s" {
+		t.Fatalf("late: %s", got)
+	}
+
+	// The webhook was repaired.
+	e.sent, e.err = nil, nil
+	e.must(e.d.DueNow())
+	e.once(false)
+	if !slices.Equal(e.sent, []string{"late", "held"}) {
+		t.Errorf("sent %v", e.sent)
+	}
+	for _, rule := range []string{"late", "held"} {
+		if got := e.row(rule); got != "2, sent" {
+			t.Errorf("%s: %s", rule, got)
+		}
+	}
+}

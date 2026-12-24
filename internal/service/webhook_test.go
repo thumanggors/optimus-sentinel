@@ -88,3 +88,27 @@ func TestAlertsFromBeforeTheWebhookAreSentOnce(t *testing.T) {
 		t.Errorf("%d open alerts, %d unsigned, sent %v", open, h.unsigned.Load(), got)
 	}
 }
+
+func TestNewWebhookGetsWaitingAlertsAtOnce(t *testing.T) {
+	bad, good, s := newHook(t), newHook(t), newSetup(t)
+	bad.fail.Store(true)
+	saveConfig(t, s.DataDir, setWebhook(t, bad.URL, hookSecret))
+	r := start(t, s)
+	// All of them were tried and wait for at least a minute.
+	r.wait("attempts", func() bool { return len(waiting(t, s.DataDir)) == 0 && bad.tries.Load() >= 3 })
+	total := int(bad.tries.Load())
+	execDB(t, s.DataDir, `UPDATE outbox SET attempts = 5, due_at = ? WHERE channel = 'webhook'`,
+		time.Now().Add(5*time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z"))
+
+	r.call("PUT", "/api/settings", `{"interval_minutes": 20}`)
+	time.Sleep(50 * time.Millisecond)
+	if n := int(bad.tries.Load()); n != total {
+		t.Errorf("%d more attempts after a change of the interval", n-total)
+	}
+	r.useHook(good)
+	r.wait("delivery", func() bool { return len(good.received()) >= total })
+	r.stop()
+	if n := len(good.received()); n != total || int(bad.tries.Load()) != total {
+		t.Errorf("sent %d, want %d", n, total)
+	}
+}

@@ -105,6 +105,22 @@ func (d *Dispatcher) Once(ctx context.Context) error {
 	return errors.Join(append(errs, ctx.Err())...)
 }
 
+// DueNow makes the next Once try every waiting entry, for when the webhook has
+// changed.
+func (d *Dispatcher) DueNow() error {
+	now := d.now()
+	if err := d.Store.DueNow(channel, now); err != nil {
+		return err
+	}
+	for id, r := range d.unsaved {
+		if !r.done {
+			r.due = now
+			d.unsaved[id] = r
+		}
+	}
+	return nil
+}
+
 // settle records the outcome of one attempt.
 func (d *Dispatcher) settle(q store.Queued, sendErr error) error {
 	now := d.now()

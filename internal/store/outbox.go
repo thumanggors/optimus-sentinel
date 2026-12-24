@@ -153,6 +153,14 @@ func (s *Store) Reschedule(id int64, attempts int, due time.Time) error {
 		attempts, formatTime(due), id)
 }
 
+// DueNow makes every unfinished entry of a channel due at now.
+func (s *Store) DueNow(channel string, now time.Time) error {
+	if _, err := s.db.Exec(`UPDATE outbox SET due_at = ? WHERE channel = ? AND done_at IS NULL`, formatTime(now), channel); err != nil {
+		return fmt.Errorf("make queued alerts due: %w", err)
+	}
+	return nil
+}
+
 // Finish marks an entry as sent, or as given up when ok is false.
 func (s *Store) Finish(id int64, attempts int, ok bool, at time.Time) error {
 	return s.updateQueued("finish", id, `UPDATE outbox SET attempts = ?, ok = ?, done_at = ? WHERE id = ? AND done_at IS NULL`,
