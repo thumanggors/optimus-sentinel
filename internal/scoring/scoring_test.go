@@ -269,3 +269,54 @@ func TestOnlyLatestOKSnapshotCounts(t *testing.T) {
 	in.History = in.History[2:]
 	eq(t, Assess(in).Status, Status("unknown"))
 }
+
+// On NVMe the SMART status fails as soon as any warning bit is set. Heat and a
+// failed backup power supply have rules of their own.
+func TestSmartFailedExplainedByWarningBits(t *testing.T) {
+	for _, c := range []struct {
+		protocol model.Protocol
+		warning  *uint8
+		want     int
+	}{
+		{"NVMe", model.Ptr[uint8](0x02), 100},
+		{"NVMe", model.Ptr[uint8](0x10), 40},
+		{"NVMe", model.Ptr[uint8](0x12), 40},
+		{"NVMe", model.Ptr[uint8](0x00), 10},
+		{"NVMe", nil, 10},
+		{"NVMe", model.Ptr[uint8](0x06), 10},
+		{"NVMe", model.Ptr[uint8](0x03), 10},
+		{"NVMe", model.Ptr[uint8](0x20), 10},
+		{"NVMe", model.Ptr[uint8](0x22), 10},
+		{"SCSI", model.Ptr[uint8](0x02), 10},
+	} {
+		m := healthy()
+		m.SmartPassed, m.CriticalWarning = model.Ptr(false), c.warning
+		in := nvme(m)
+		in.Device.Protocol = c.protocol
+		if got := score(t, Assess(in)); got != c.want {
+			t.Errorf("%s, warning %v: score %d, want %d", c.protocol, c.warning, got, c.want)
+		}
+	}
+}
+
+func TestLostThresholdsKeepTheirLastValue(t *testing.T) {
+	low := healthy()
+	low.AvailableSparePct, low.TempWarnC, low.TemperatureC = model.Ptr(9), model.Ptr(60), model.Ptr(65)
+	bare := low
+	bare.SpareThreshold, bare.TempWarnC = nil, nil
+	got := Assess(series(pt{0, low}, pt{0, low}, pt{0, bare}))
+	eq(t, score(t, got), 25)
+	if !slices.Contains(ruleIDs(got), "temp_warning") {
+		t.Errorf("rules = %v", ruleIDs(got))
+	}
+}
+
+func TestReasonFromAnOlderSampleSaysSo(t *testing.T) {
+	bad := healthy()
+	bad.MediaErrors = model.Ptr(uint64(3))
+	got := Assess(series(pt{1, bad}, pt{0, noMedia()}))
+	eq(t, score(t, got), 90)
+	if len(got.Reasons) != 1 || !strings.Contains(got.Reasons[0].Message, "tidak dilaporkan pada pembacaan terbaru") {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
+}

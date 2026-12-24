@@ -148,3 +148,17 @@ func TestWearWhenPercentageUsedDrops(t *testing.T) {
 func TestWholeDaysNeverNegative(t *testing.T) {
 	eq(t, wholeDays(-32.5), 0)
 }
+
+func TestWearIgnoresWrongClock(t *testing.T) {
+	for _, wrong := range []int{-5 * 365, 20 * 365} {
+		w := Assess(series(pt{40, used(10)}, pt{20, used(11)}, pt{wrong, used(12)}, pt{0, used(12)})).Wear
+		eq(t, w.MinDays, 1408)
+		eq(t, w.MaxDays, 2346)
+		at := func(b uint64) model.Metrics { m := written(b); m.PercentageUsed = nil; return m }
+		w = Assess(rated(600e12, pt{wrong, at(296e12)}, pt{30, at(297e12)}, pt{0, at(300e12)})).Wear
+		if wrong < 0 {
+			eq(t, w.MinDays, 2400)
+			eq(t, w.MaxDays, 4000)
+		}
+	}
+}

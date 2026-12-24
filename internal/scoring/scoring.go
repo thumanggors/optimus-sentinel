@@ -3,6 +3,7 @@
 package scoring
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -11,7 +12,15 @@ import (
 )
 
 // RulesetVersion names the set of rules and weights behind an Assessment.
-const RulesetVersion = "2026.12-draft"
+const RulesetVersion = "2026.12-draft.2"
+
+const (
+	// WornOutPct is the wear at which the vendor's endurance rating is used up.
+	WornOutPct = 100
+	// Scores below these mean elevated risk and critical.
+	scoreLow      = 65
+	scoreCritical = 40
+)
 
 type Status string     // "no_issues", "attention", "elevated_risk", "critical", "unknown"
 type Confidence string // "high", "medium", "low"
@@ -28,40 +37,161 @@ type Reason struct {
 
 type Input struct {
 	Device  model.Device
-	History []model.Snapshot // ascending by time
+	History []model.Snapshot // in the order the samples were taken
 	Now     time.Time
 }
 
 type Assessment struct {
-	Score          *int // nil when the drive cannot be assessed
-	Status         Status
-	Confidence     Confidence
-	Stale          bool
-	Reasons        []Reason
+	Score      *int // nil when the drive cannot be assessed
+	Status     Status
+	Confidence Confidence
+	Stale      bool
+	Reasons    []Reason
+	// Clear says for each rule, and for score_low and score_critical, whether the
+	// newest sample shows that its condition is absent. A rule that this sample
+	// tells nothing about is not listed, and none is when the read failed.
+	Clear          map[string]bool
 	Wear           WearEstimate
 	RulesetVersion string
 }
 
 // Assess scores the drive from its latest successful snapshot and the history
-// leading up to it.
+// leading up to it. A metric that the drive used to report and that is missing
+// now keeps its last known value in the rules: losing it is no recovery.
 func Assess(in Input) Assessment {
 	a := Assessment{Status: "unknown", Confidence: "low", RulesetVersion: RulesetVersion}
 
-	base := baseline(in.History)
+	oks := okSamples(in.History)
+	base := baseline(oks)
 	a.Wear = estimateWear(in.Device, base)
-	if len(base) == 0 {
+	if len(oks) == 0 {
 		return a
 	}
-	latest := base[len(base)-1]
-	a.Stale = in.Now.Sub(latest.TakenAt) > day
+	latest := oks[len(oks)-1]
+	// A sample from the future was taken with a wrong clock, so its age is unknown.
+	a.Stale = in.Now.Sub(latest.TakenAt).Abs() > day
 	a.Confidence = confidenceFor(in.Device, base, a.Stale)
-	a.Reasons = latestReasons(latest.Metrics)
-	a.Reasons = append(a.Reasons, trendReasons(base)...)
-	a.Reasons = append(a.Reasons, temperatureReasons(in.Device.Kind, base)...)
+
+	known := lastKnown(oks)
+	reasons := latestReasons(known, smartFailed(in.Device.Protocol, oks))
+	reasons = append(reasons, trendReasons(oks, base)...)
+	warn, crit := temperatureLimits(in.Device.Kind, known)
+	a.Reasons = append(slices.Clone(reasons), temperatureReasons(oks, warn, crit, temperatureSamples)...)
+
+	reported := reportedRules(latest.Metrics, known)
+	for i, r := range a.Reasons {
+		if !reported[r.RuleID] {
+			a.Reasons[i].Message += ", tidak dilaporkan pada pembacaan terbaru"
+		}
+	}
 	hasKey, _ := keyMetrics(in.Device.Protocol, latest.Metrics)
 	a.Score = scoreOf(a.Reasons, hasKey)
 	a.Status = statusFor(a.Score)
+
+	if in.History[len(in.History)-1].Status != "ok" || a.Stale {
+		return a
+	}
+	a.Clear = map[string]bool{}
+	for rule, ok := range reported {
+		if ok {
+			a.Clear[rule] = !slices.ContainsFunc(a.Reasons, func(r Reason) bool { return r.RuleID == rule })
+		}
+	}
+	// These are not clear yet when the rule merely does not fire.
+	m := latest.Metrics
+	if m.SmartPassed != nil {
+		a.Clear["smart_failed"] = *m.SmartPassed
+	}
+	if m.PercentageUsed != nil {
+		a.Clear["wear_used"] = *m.PercentageUsed < WornOutPct
+	}
+	if m.TemperatureC != nil {
+		a.Clear["temp_warning"] = *m.TemperatureC <= warn.limit
+		a.Clear["temp_critical"] = *m.TemperatureC <= crit.limit
+	}
+	switch {
+	case a.Score != nil:
+		// Heat counts here from the first sample, or one cool sample in between
+		// would raise the score for the next two.
+		score := *scoreOf(append(reasons, temperatureReasons(oks, warn, crit, 1)...), hasKey)
+		a.Clear["score_low"] = score >= scoreLow
+		a.Clear["score_critical"] = score >= scoreCritical
+	case !ReportsKeyMetrics(known) && (m.SmartPassed != nil || m.PrefailBelowThreshold != nil):
+		// This drive only has a score while a cap applies, and none does.
+		a.Clear["score_low"], a.Clear["score_critical"] = true, true
+	}
 	return a
+}
+
+// ReportsKeyMetrics reports whether m has a key metric of any protocol.
+func ReportsKeyMetrics(m model.Metrics) bool {
+	nvme, _ := keyMetrics("NVMe", m)
+	ata, _ := keyMetrics("ATA", m)
+	return nvme || ata
+}
+
+// lastKnown holds the newest known value of each metric that the rules for a
+// single sample use.
+func lastKnown(oks []model.Snapshot) model.Metrics {
+	var k model.Metrics
+	for _, s := range slices.Backward(oks) {
+		m := s.Metrics
+		k.TempWarnC = cmp.Or(k.TempWarnC, m.TempWarnC)
+		k.TempCritC = cmp.Or(k.TempCritC, m.TempCritC)
+		k.PercentageUsed = cmp.Or(k.PercentageUsed, m.PercentageUsed)
+		k.AvailableSparePct = cmp.Or(k.AvailableSparePct, m.AvailableSparePct)
+		k.SpareThreshold = cmp.Or(k.SpareThreshold, m.SpareThreshold)
+		k.MediaErrors = cmp.Or(k.MediaErrors, m.MediaErrors)
+		k.ReallocatedSectors = cmp.Or(k.ReallocatedSectors, m.ReallocatedSectors)
+		k.ReportedUncorrect = cmp.Or(k.ReportedUncorrect, m.ReportedUncorrect)
+		k.PendingSectors = cmp.Or(k.PendingSectors, m.PendingSectors)
+		k.OfflineUncorrectable = cmp.Or(k.OfflineUncorrectable, m.OfflineUncorrectable)
+		k.CriticalWarning = cmp.Or(k.CriticalWarning, m.CriticalWarning)
+		k.PrefailBelowThreshold = cmp.Or(k.PrefailBelowThreshold, m.PrefailBelowThreshold)
+	}
+	return k
+}
+
+// smartFailed reports whether the last known SMART status is a failure. On NVMe
+// any warning bit fails it, so heat (0x02) or a failed power backup (0x10) alone,
+// which have their own rules, do not count.
+func smartFailed(p model.Protocol, oks []model.Snapshot) bool {
+	for _, s := range slices.Backward(oks) {
+		passed, w := s.Metrics.SmartPassed, s.Metrics.CriticalWarning
+		if passed == nil {
+			continue
+		}
+		explained := p == "NVMe" && w != nil && *w != 0 && *w&^0x12 == 0
+		return !*passed && !explained
+	}
+	return false
+}
+
+// reportedRules says for each rule whether m has the metric it judges.
+// Thresholds may come from an earlier sample.
+func reportedRules(m, known model.Metrics) map[string]bool {
+	spare := m.AvailableSparePct != nil && known.SpareThreshold != nil
+	return map[string]bool{
+		"smart_failed":              m.SmartPassed != nil,
+		"nvme_reliability":          m.CriticalWarning != nil,
+		"nvme_backup_failed":        m.CriticalWarning != nil,
+		"ata_prefail":               m.PrefailBelowThreshold != nil,
+		"spare_below_threshold":     spare || m.CriticalWarning != nil,
+		"spare_low":                 spare,
+		"wear_used":                 m.PercentageUsed != nil,
+		"media_errors":              m.MediaErrors != nil,
+		"media_errors_rising":       m.MediaErrors != nil,
+		"realloc":                   m.ReallocatedSectors != nil,
+		"realloc_rising":            m.ReallocatedSectors != nil,
+		"pending":                   m.PendingSectors != nil,
+		"pending_rising":            m.PendingSectors != nil,
+		"offline_uncorrectable":     m.OfflineUncorrectable != nil,
+		"reported_uncorrect":        m.ReportedUncorrect != nil,
+		"reported_uncorrect_rising": m.ReportedUncorrect != nil,
+		"crc_rising":                m.CRCErrors != nil,
+		"temp_warning":              m.TemperatureC != nil,
+		"temp_critical":             m.TemperatureC != nil,
+	}
 }
 
 // keyMetrics reports whether some and whether all key metrics of the protocol
@@ -80,8 +210,8 @@ func keyMetrics(p model.Protocol, m model.Metrics) (some, all bool) {
 	return slices.Contains(have, true), !slices.Contains(have, false)
 }
 
-// latestReasons applies the rules that need only one snapshot, caps first.
-func latestReasons(m model.Metrics) []Reason {
+// latestReasons applies the rules that need only one value each, caps first.
+func latestReasons(m model.Metrics, failed bool) []Reason {
 	var out []Reason
 	capAt := func(rule string, limit int, value uint64, msg string) {
 		out = append(out, Reason{RuleID: rule, Cap: &limit, Value: value,
@@ -98,7 +228,7 @@ func latestReasons(m model.Metrics) []Reason {
 	spare, threshold := m.AvailableSparePct, m.SpareThreshold
 	hasMargin := spare != nil && threshold != nil
 
-	if m.SmartPassed != nil && !*m.SmartPassed {
+	if failed {
 		capAt("smart_failed", 10, 0, "Drive melaporkan status SMART gagal")
 	}
 	if warning&0x0C != 0 {
@@ -133,7 +263,7 @@ func latestReasons(m model.Metrics) []Reason {
 	if p := m.PercentageUsed; p != nil {
 		points := 0
 		switch {
-		case *p >= 100:
+		case *p >= WornOutPct:
 			points = 35
 		case *p >= 80:
 			points = (*p - 80) * 25 / 19
@@ -188,9 +318,9 @@ func statusFor(score *int) Status {
 		return "unknown"
 	case *score >= 85:
 		return "no_issues"
-	case *score >= 65:
+	case *score >= scoreLow:
 		return "attention"
-	case *score >= 40:
+	case *score >= scoreCritical:
 		return "elevated_risk"
 	}
 	return "critical"

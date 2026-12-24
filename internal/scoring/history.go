@@ -2,12 +2,17 @@ package scoring
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"optimus-sentinel/internal/model"
 )
 
-const day = 24 * time.Hour
+const (
+	day = 24 * time.Hour
+	// How many samples in a row must be too hot before it counts.
+	temperatureSamples = 3
+)
 
 // monotonicCounters only grow on a working drive, so a drop means the history
 // no longer describes the same drive state. PendingSectors and
@@ -22,6 +27,31 @@ var monotonicCounters = []func(model.Metrics) *uint64{
 	func(m model.Metrics) *uint64 { return m.ReallocatedSectors },
 	func(m model.Metrics) *uint64 { return m.ReportedUncorrect },
 	func(m model.Metrics) *uint64 { return m.CRCErrors },
+}
+
+// okSamples returns the successful reads in h.
+func okSamples(h []model.Snapshot) []model.Snapshot {
+	var out []model.Snapshot
+	for _, s := range h {
+		if s.Status == "ok" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// plausiblyTimed leaves out the samples whose time does not fit their place in
+// h: later than the newest sample, or earlier than one before them. The clock
+// was wrong when they were taken.
+func plausiblyTimed(h []model.Snapshot) []model.Snapshot {
+	var out []model.Snapshot
+	for _, s := range h {
+		if s.TakenAt.After(h[len(h)-1].TakenAt) || len(out) > 0 && s.TakenAt.Before(out[len(out)-1].TakenAt) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // baseline returns the "ok" snapshots that can be compared with the latest one:
@@ -57,22 +87,26 @@ func baseline(h []model.Snapshot) []model.Snapshot {
 	return out
 }
 
-// trendReasons applies the rules that compare the latest sample with older ones.
-// base is the result of baseline. Windows end at the latest sample, not at the
-// present, so a drive that stops responding keeps its penalties.
-func trendReasons(base []model.Snapshot) []Reason {
-	if len(base) == 0 {
-		return nil
-	}
-	latest := base[len(base)-1]
-
+// trendReasons applies the rules that compare the newest sample having a counter
+// with older ones. Windows end at that sample, not at the present, so a drive
+// that stops responding or reporting the counter keeps its penalties. base is the
+// result of baseline for oks.
+func trendReasons(oks, base []model.Snapshot) []Reason {
 	var out []Reason
 	rising := func(rule string, days, points int, field func(model.Metrics) *uint64, label, hint string) {
-		n := field(latest.Metrics)
-		if n == nil {
+		end := len(oks) - 1
+		for end >= 0 && field(oks[end].Metrics) == nil {
+			end--
+		}
+		if end < 0 {
 			return
 		}
-		ref := reference(base, latest.TakenAt.Add(-time.Duration(days)*day), field)
+		comparable := base
+		if end < len(oks)-1 {
+			comparable = baseline(oks[:end+1])
+		}
+		n := field(oks[end].Metrics)
+		ref := reference(comparable, time.Duration(days)*day, field)
 		if old := field(ref.Metrics); *n > *old {
 			out = append(out, penalty(rule, points, *n, fmt.Sprintf("%s naik dari %d menjadi %d sejak %s%s",
 				label, *old, *n, ref.TakenAt.Format("2006-01-02"), hint)))
@@ -91,64 +125,74 @@ func trendReasons(base []model.Snapshot) []Reason {
 	return out
 }
 
-// reference is the last sample taken at or before t that has the metric, or
-// else the oldest sample that has it. At least one sample must have it.
-func reference(base []model.Snapshot, t time.Time, field func(model.Metrics) *uint64) model.Snapshot {
+// reference is the last sample that has the metric and was taken at least window
+// before the newest one, or else the oldest sample that has it. At least one
+// sample must have it. A sample later than the newest one or earlier than those
+// before it had a wrong clock, and gets the time of its predecessor.
+func reference(base []model.Snapshot, window time.Duration, field func(model.Metrics) *uint64) model.Snapshot {
+	newest := base[len(base)-1].TakenAt
 	var ref model.Snapshot
+	var at time.Time // zero = not known yet
 	found := false
 	for _, s := range base {
-		if field(s.Metrics) != nil && (!found || !s.TakenAt.After(t)) {
+		if s.TakenAt.After(at) && !s.TakenAt.After(newest) {
+			at = s.TakenAt
+		}
+		old := !at.IsZero() && !at.After(newest.Add(-window))
+		if field(s.Metrics) != nil && (!found || old) {
 			ref, found = s, true
 		}
 	}
 	return ref
 }
 
-// temperatureReasons fires when the last three samples are all above a
-// threshold. The critical rule replaces the warning rule.
-func temperatureReasons(kind model.Kind, base []model.Snapshot) []Reason {
-	const samples = 3
-	if len(base) < samples {
-		return nil
-	}
-	recent := base[len(base)-samples:]
-	latest := recent[samples-1].Metrics
-
-	warn, crit := 70, 80
-	if kind == "HDD" {
-		warn, crit = 50, 60
-	}
-	levels := []struct {
-		rule, label   string
-		drive         *int
-		limit, points int
-	}{
-		{"temp_critical", "kritis", latest.TempCritC, crit, 25},
-		{"temp_warning", "peringatan", latest.TempWarnC, warn, 10},
-	}
-	for _, l := range levels {
-		source := "ambang default"
-		if l.drive != nil && *l.drive > 0 {
-			l.limit, source = *l.drive, "ambang drive"
-		}
-		if !allAbove(recent, l.limit) {
-			continue
-		}
-		t := *latest.TemperatureC
-		return []Reason{penalty(l.rule, l.points, uint64(max(0, t)),
-			fmt.Sprintf("Suhu %d°C di atas batas %s (%s %d°C) pada %d pembacaan terakhir",
-				t, l.label, source, l.limit, samples))}
-	}
-	return nil
+// temperatureLimit is the highest temperature that is still fine.
+type temperatureLimit struct {
+	limit  int
+	source string
 }
 
-func allAbove(samples []model.Snapshot, limit int) bool {
-	for _, s := range samples {
-		if t := s.Metrics.TemperatureC; t == nil || *t <= limit {
-			return false
+// temperatureLimits prefers the limits that the drive reports.
+func temperatureLimits(kind model.Kind, m model.Metrics) (warn, crit temperatureLimit) {
+	pick := func(drive *int, fallback int) temperatureLimit {
+		if drive != nil && *drive > 0 {
+			return temperatureLimit{*drive, "ambang drive"}
+		}
+		return temperatureLimit{fallback, "ambang default"}
+	}
+	if kind == "HDD" {
+		return pick(m.TempWarnC, 50), pick(m.TempCritC, 60)
+	}
+	return pick(m.TempWarnC, 70), pick(m.TempCritC, 80)
+}
+
+// temperatureReasons fires when the last n samples with a temperature are all
+// above a limit. The critical rule replaces the warning rule.
+func temperatureReasons(oks []model.Snapshot, warn, crit temperatureLimit, n int) []Reason {
+	var recent []int // newest first
+	for _, s := range slices.Backward(oks) {
+		if t := s.Metrics.TemperatureC; t != nil {
+			recent = append(recent, *t)
+		}
+		if len(recent) == n {
+			break
 		}
 	}
-	return true
+	if len(recent) < n {
+		return nil
+	}
+	fire := func(rule, label string, points int, l temperatureLimit) []Reason {
+		return []Reason{penalty(rule, points, uint64(max(0, recent[0])),
+			fmt.Sprintf("Suhu %d°C di atas batas %s (%s %d°C) pada %d pembacaan terakhir",
+				recent[0], label, l.source, l.limit, n))}
+	}
+	switch coolest := slices.Min(recent); {
+	case coolest > crit.limit:
+		return fire("temp_critical", "kritis", 25, crit)
+	case coolest > warn.limit:
+		return fire("temp_warning", "peringatan", 10, warn)
+	}
+	return nil
 }
 
 // confidenceFor grades how much the history supports the assessment.
@@ -160,7 +204,7 @@ func confidenceFor(d model.Device, base []model.Snapshot, stale bool) Confidence
 	if _, all := keyMetrics(d.Protocol, latest.Metrics); !all {
 		return "low"
 	}
-	switch span := latest.TakenAt.Sub(base[0].TakenAt); {
+	switch span := latest.TakenAt.Sub(plausiblyTimed(base)[0].TakenAt); {
 	case span >= 30*day:
 		return "high"
 	case span >= 7*day:

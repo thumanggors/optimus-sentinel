@@ -157,3 +157,10 @@ func TestParseATAEmptyAttributeTable(t *testing.T) {
 	eq(t, r.Metrics, model.Metrics{})
 	eq(t, len(r.Attributes), 0)
 }
+
+// A table without prefail attributes says nothing about them.
+func TestParseATANoPrefailAttributeIsUnknown(t *testing.T) {
+	r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[{"id":9,"raw":{"value":1}}]}}`))
+	must(t, err)
+	eq(t, r.Metrics.PrefailBelowThreshold, (*bool)(nil))
+}

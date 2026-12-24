@@ -275,3 +275,29 @@ func TestMissingKeyMetricOrWeakIdentityLowersConfidence(t *testing.T) {
 	in.Device.Protocol = "ATA"
 	eq(t, Assess(in).Confidence, Confidence("high"))
 }
+
+// Samples come in the order they were stored. Those taken while the clock was
+// wrong must neither hide a rise nor invent one.
+func TestRisingWithAWrongClock(t *testing.T) {
+	const future, past = -5 * 365, 20 * 365
+	for name, c := range map[string]struct {
+		in   Input
+		want bool
+	}{
+		"future, rise in window":     {series(pt{20, media(0)}, pt{0, media(0)}, pt{future, media(1)}, pt{0, media(1)}), true},
+		"future, rise before window": {series(pt{20, media(0)}, pt{19, media(0)}, pt{future, media(1)}, pt{9, media(1)}, pt{0, media(1)}), false},
+		"past, rise in window":       {series(pt{20, media(0)}, pt{2, media(0)}, pt{past, media(1)}, pt{0, media(1)}), true},
+		"past, rise before window":   {series(pt{20, media(0)}, pt{past, media(1)}, pt{9, media(1)}, pt{0, media(1)}), false},
+		"latest in the past":         {series(pt{20, media(0)}, pt{2, media(1)}, pt{past, media(1)}), true},
+	} {
+		if got := slices.Contains(ruleIDs(Assess(c.in)), "media_errors_rising"); got != c.want {
+			t.Errorf("%s: rising %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestSampleFromTheFutureIsNotFresh(t *testing.T) {
+	eq(t, Assess(series(pt{-2, healthy()})).Stale, true)
+	eq(t, Assess(series(pt{-1, healthy()})).Stale, false)
+	eq(t, Assess(series(pt{-400, healthy()}, pt{8, healthy()}, pt{0, healthy()})).Confidence, Confidence("medium"))
+}

@@ -64,8 +64,9 @@ func parseATA(rep *report, res *Result) {
 	if len(rep.ATAAttributes.Table) == 0 {
 		return
 	}
-	failing := false
+	prefail, failing := false, false
 	for _, a := range rep.ATAAttributes.Table {
+		prefail = prefail || a.Flags.Prefailure
 		if a.Flags.Prefailure && a.WhenFailed == "now" {
 			failing = true
 		}
@@ -97,7 +98,9 @@ func parseATA(rep *report, res *Result) {
 			Prefail:    a.Flags.Prefailure,
 		})
 	}
-	m.PrefailBelowThreshold = &failing
+	if prefail {
+		m.PrefailBelowThreshold = &failing
+	}
 }
 
 // orZero is for the normalized columns, which model.ATAAttribute cannot mark as

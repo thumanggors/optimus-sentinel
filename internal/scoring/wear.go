@@ -36,9 +36,10 @@ func estimateWear(d model.Device, h []model.Snapshot) WearEstimate {
 	case len(h) == 0:
 		return noWear("Belum ada riwayat pembacaan yang berhasil")
 	}
-	if p := lastPercentageUsed(h); p != nil && *p >= 100 {
+	if p := lastPercentageUsed(h); p != nil && *p >= WornOutPct {
 		return noWear("Perkiraan keausan dari vendor sudah mencapai 100%")
 	}
+	h = plausiblyTimed(h)
 	byUsed := wearFromPercentageUsed(h)
 	if byUsed.Available {
 		return byUsed
