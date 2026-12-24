@@ -4,6 +4,7 @@ package scoring
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"optimus-sentinel/internal/model"
@@ -48,42 +49,41 @@ type WearEstimate struct {
 	Method, Reason           string
 }
 
-// Assess scores the latest successful snapshot of the drive.
+// Assess scores the drive from its latest successful snapshot and the history
+// leading up to it.
 func Assess(in Input) Assessment {
-	// Task 5 computes Confidence and Stale from the history; until then
-	// Confidence is the most cautious value.
 	a := Assessment{Status: "unknown", Confidence: "low", RulesetVersion: RulesetVersion}
 
-	m, ok := latestOK(in.History)
-	if !ok {
+	base := baseline(in.History)
+	if len(base) == 0 {
 		return a
 	}
-	a.Reasons = latestReasons(m)
-	a.Score = scoreOf(a.Reasons, hasKeyMetric(in.Device.Protocol, m))
+	latest := base[len(base)-1]
+	a.Stale = in.Now.Sub(latest.TakenAt) > day
+	a.Confidence = confidenceFor(in.Device, base, a.Stale)
+	a.Reasons = latestReasons(latest.Metrics)
+	a.Reasons = append(a.Reasons, trendReasons(base, in.Now)...)
+	a.Reasons = append(a.Reasons, temperatureReasons(in.Device.Kind, base)...)
+	hasKey, _ := keyMetrics(in.Device.Protocol, latest.Metrics)
+	a.Score = scoreOf(a.Reasons, hasKey)
 	a.Status = statusFor(a.Score)
 	return a
 }
 
-func latestOK(h []model.Snapshot) (model.Metrics, bool) {
-	for i := len(h) - 1; i >= 0; i-- {
-		if h[i].Status == "ok" {
-			return h[i].Metrics, true
-		}
-	}
-	return model.Metrics{}, false
-}
-
-// hasKeyMetric reports whether at least one key metric of the protocol is
-// available. Other protocols have none.
-func hasKeyMetric(p model.Protocol, m model.Metrics) bool {
+// keyMetrics reports whether some and whether all key metrics of the protocol
+// are available. Other protocols have none.
+func keyMetrics(p model.Protocol, m model.Metrics) (some, all bool) {
+	var have []bool
 	switch p {
 	case "NVMe":
-		return m.PercentageUsed != nil || m.AvailableSparePct != nil ||
-			m.MediaErrors != nil || m.CriticalWarning != nil
+		have = []bool{m.PercentageUsed != nil, m.AvailableSparePct != nil,
+			m.MediaErrors != nil, m.CriticalWarning != nil}
 	case "ATA":
-		return m.ReallocatedSectors != nil || m.PendingSectors != nil || m.OfflineUncorrectable != nil
+		have = []bool{m.ReallocatedSectors != nil, m.PendingSectors != nil, m.OfflineUncorrectable != nil}
+	default:
+		return false, false
 	}
-	return false
+	return slices.Contains(have, true), !slices.Contains(have, false)
 }
 
 // latestReasons applies the rules that need only one snapshot, caps first.
@@ -94,8 +94,7 @@ func latestReasons(m model.Metrics) []Reason {
 			Message: fmt.Sprintf("%s (skor maksimum %d)", msg, limit)})
 	}
 	penalize := func(rule string, points int, value uint64, msg string) {
-		out = append(out, Reason{RuleID: rule, Penalty: points, Value: value,
-			Message: fmt.Sprintf("%s (penalti %d)", msg, points)})
+		out = append(out, penalty(rule, points, value, msg))
 	}
 
 	var warning uint8
@@ -161,6 +160,12 @@ func latestReasons(m model.Metrics) []Reason {
 	counter("offline_uncorrectable", 20, m.OfflineUncorrectable, "Sektor tak terkoreksi saat pemindaian offline")
 	counter("reported_uncorrect", 10, m.ReportedUncorrect, "Kesalahan tak terkoreksi yang dilaporkan")
 	return out
+}
+
+// penalty is a Reason that deducts points.
+func penalty(rule string, points int, value uint64, msg string) Reason {
+	return Reason{RuleID: rule, Penalty: points, Value: value,
+		Message: fmt.Sprintf("%s (penalti %d)", msg, points)}
 }
 
 // scoreOf is 100 minus the penalties, limited by the lowest cap and never below
