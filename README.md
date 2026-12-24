@@ -50,10 +50,12 @@ Bila foldernya sudah ada, isi dan izinnya hanya diperiksa, tidak diubah:
 
 ## Pasang sebagai service (Windows)
 
+Semua perintah di bagian ini untuk PowerShell yang dibuka sebagai Administrator.
+
 Bagian ini belum pernah dijalankan di sistem sungguhan, lihat [Status pengujian](#status-pengujian).
 
 1. Pasang smartmontools.
-2. Salin program ke folder yang hanya bisa ditulis admin. Service berjalan sebagai SYSTEM, jadi `install` menolak program atau `smartctl` yang bisa diubah pengguna biasa. Di Command Prompt sebagai Administrator, dari folder proyek:
+2. Salin program ke folder yang hanya bisa ditulis admin. Service berjalan sebagai SYSTEM, jadi `install` menolak program atau `smartctl` yang bisa diubah pengguna biasa. Dari folder proyek:
 
    ```
    mkdir "C:\Program Files\OptimusSentinel"
@@ -63,8 +65,10 @@ Bagian ini belum pernah dijalankan di sistem sungguhan, lihat [Status pengujian]
 3. Pasang dan mulai service. `--user` adalah akun yang boleh membaca token API; nama akun yang sedang dipakai bisa dilihat dengan `whoami`.
 
    ```
-   "C:\Program Files\OptimusSentinel\sentineld.exe" install --user "NAMA-PC\nama"
+   & "C:\Program Files\OptimusSentinel\sentineld.exe" install --user "NAMA-PC\nama"
    ```
+
+   Setelah berhasil, program menampilkan nama lengkap akun yang diberi izin. Pastikan itu akun yang dimaksud.
 
    Tambahkan `--smartctl "<path absolut>"` bila `smartctl` tidak ada di `C:\Program Files\smartmontools\bin`.
 
@@ -73,7 +77,7 @@ Service bernama `OptimusSentinel`, mulai bersama Windows, dan dimulai lagi setel
 Periksa:
 
 ```
-sc query OptimusSentinel
+sc.exe query OptimusSentinel
 ```
 
 Kesalahan saat service mulai atau berhenti dicatat di Event Viewer, bagian Windows Logs, Application, dengan sumber `OptimusSentinel`. Yang terjadi selama pemantauan dicatat di `sentineld.log` di folder data, yang hanya bisa dibaca admin.
@@ -81,10 +85,20 @@ Kesalahan saat service mulai atau berhenti dicatat di Event Viewer, bagian Windo
 Hapus:
 
 ```
-"C:\Program Files\OptimusSentinel\sentineld.exe" uninstall
+& "C:\Program Files\OptimusSentinel\sentineld.exe" uninstall
 ```
 
 Service dihentikan dan dihapus. Folder data tidak disentuh; hapus sendiri bila historinya tidak diperlukan lagi.
+
+### Mengganti akun `--user`
+
+Memasang ulang dengan `--user` lain memindahkan izin baca `api.token`, tetapi isi tokennya tetap sama. Akun lama yang pernah membaca token itu masih bisa memakai API. Untuk benar-benar mencabut aksesnya, hapus `api.token` di antara `uninstall` dan `install`, supaya dibuat token baru:
+
+```
+& "C:\Program Files\OptimusSentinel\sentineld.exe" uninstall
+Remove-Item "C:\ProgramData\OptimusSentinel\api.token"
+& "C:\Program Files\OptimusSentinel\sentineld.exe" install --user "NAMA-PC\akun-baru" --use-existing-data
+```
 
 ## Pasang dengan systemd (Linux)
 
@@ -131,7 +145,16 @@ Bila `api.token` dihapus, service membuat token baru saat dijalankan ulang, teta
 
 ## Pemakaian
 
-Di terminal Administrator (sesuaikan path `smartctl` dengan lokasi pemasangan):
+Database berisi model dan nomor seri drive. Folder biasa di `C:\Program Files` hanya bisa ditulis admin, tetapi bisa dibaca semua pengguna komputer itu. Karena itu buat dulu folder yang hanya bisa dibuka SYSTEM dan Administrators, sekali saja, di PowerShell sebagai Administrator:
+
+```
+mkdir "C:\Program Files\OptimusSentinel\data"
+icacls "C:\Program Files\OptimusSentinel\data" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+```
+
+`S-1-5-18` adalah SYSTEM dan `S-1-5-32-544` adalah grup Administrators; namanya berbeda di Windows berbahasa lain. Perintah ini aman di sini karena pengguna biasa tidak bisa menyiapkan folder di `C:\Program Files` lebih dulu.
+
+Lalu, masih di sana (sesuaikan path `smartctl` dengan lokasi pemasangan):
 
 ```
 dist\sentineld.exe once --db "C:\Program Files\OptimusSentinel\data\once.db" --smartctl "C:\Program Files\smartmontools\bin\smartctl.exe"

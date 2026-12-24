@@ -58,8 +58,9 @@ func newInstaller(t *testing.T) (*installer, *fakeManager) {
 			}
 			return m.call("secure")
 		},
-		lookup: func(name string) (*windows.SID, error) {
-			return windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+		lookup: func(name string) (*windows.SID, string, error) {
+			sid, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+			return sid, `PC\` + name, err
 		},
 		share: func(path string, _ *windows.SID) error {
 			if _, err := os.Stat(path); err != nil {
@@ -72,10 +73,17 @@ func newInstaller(t *testing.T) (*installer, *fakeManager) {
 
 func (f *fakeManager) created() bool { return slices.Contains(f.calls, "create "+Name) }
 
+func mustInstall(t *testing.T, in *installer, o InstallOptions) Installed {
+	t.Helper()
+	done, err := in.install(o)
+	must(t, err)
+	return done
+}
+
 func TestInstallOrder(t *testing.T) {
 	in, m := newInstaller(t)
 	const smartctl = `D:\tools\smartctl.exe`
-	must(t, in.install(InstallOptions{User: `PC\nama`, Smartctl: smartctl}))
+	mustInstall(t, in, InstallOptions{User: `PC\nama`, Smartctl: smartctl})
 	want := []string{"check " + testExe, "check " + smartctl, "exists " + Name, "secure",
 		"check " + smartctl, "share api.token", "secure", "create " + Name, "start " + Name}
 	if !slices.Equal(m.calls, want) {
@@ -95,7 +103,7 @@ func TestInstallOrder(t *testing.T) {
 
 func TestInstallWithDefaultSmartctlWritesNoConfig(t *testing.T) {
 	in, m := newInstaller(t)
-	must(t, in.install(InstallOptions{User: "nama"}))
+	mustInstall(t, in, InstallOptions{User: "nama"})
 	if !slices.Contains(m.calls, "check "+platform.DefaultSmartctl()) {
 		t.Errorf("calls %q", m.calls)
 	}
@@ -118,12 +126,12 @@ func TestInstallRefusals(t *testing.T) {
 		"manager":         {func(_ *installer, m *fakeManager) { m.fail["exists "+Name] = bad }, InstallOptions{User: "a"}},
 		"already present": {func(_ *installer, m *fakeManager) { m.installed = true }, InstallOptions{User: "a"}},
 		"unknown user": {func(in *installer, _ *fakeManager) {
-			in.lookup = func(string) (*windows.SID, error) { return nil, bad }
+			in.lookup = func(string) (*windows.SID, string, error) { return nil, "", bad }
 		}, InstallOptions{User: "a"}},
 	} {
 		in, m := newInstaller(t)
 		c.prepare(in, m)
-		if err := in.install(c.options); err == nil || m.created() {
+		if _, err := in.install(c.options); err == nil || m.created() {
 			t.Errorf("%s: err %v, calls %q", name, err, m.calls)
 		}
 		if name != "data folder" && name != "token" && name != "usual smartctl" {
@@ -140,7 +148,7 @@ func TestInstallRefusesProgramOfAUser(t *testing.T) {
 	in.checkBinary = platform.CheckAdminOnly
 	in.exe = filepath.Join(t.TempDir(), "sentineld.exe")
 	must(t, os.WriteFile(in.exe, nil, 0o700))
-	if err := in.install(InstallOptions{User: "a"}); !errors.Is(err, platform.ErrInsecure) || len(m.calls) != 0 {
+	if _, err := in.install(InstallOptions{User: "a"}); !errors.Is(err, platform.ErrInsecure) || len(m.calls) != 0 {
 		t.Errorf("err %v, calls %q", err, m.calls)
 	}
 }
@@ -177,13 +185,13 @@ func TestInstallAndExistingData(t *testing.T) {
 		}
 	}
 
-	err := in.install(InstallOptions{User: "a"})
+	_, err := in.install(InstallOptions{User: "a"})
 	if err == nil || !strings.Contains(err.Error(), "--use-existing-data") || m.created() {
 		t.Errorf("unconfirmed: err %v, calls %q", err, m.calls)
 	}
 	same("unconfirmed", 0)
 
-	err = in.install(InstallOptions{User: "a", UseExistingData: true, Smartctl: `D:\new\smartctl.exe`})
+	_, err = in.install(InstallOptions{User: "a", UseExistingData: true, Smartctl: `D:\new\smartctl.exe`})
 	if err == nil || m.created() {
 		t.Errorf("another smartctl: err %v, calls %q", err, m.calls)
 	}
@@ -191,20 +199,29 @@ func TestInstallAndExistingData(t *testing.T) {
 
 	// The one that the service would run is the one that has to be checked.
 	m.fail[`check D:\old\smartctl.exe`] = errors.New("ditolak")
-	if err := in.install(InstallOptions{User: "a", UseExistingData: true}); err == nil || m.created() {
+	if _, err := in.install(InstallOptions{User: "a", UseExistingData: true}); err == nil || m.created() {
 		t.Errorf("configured smartctl: err %v, calls %q", err, m.calls)
 	}
 	same("configured smartctl", 0)
 
 	clear(m.fail)
-	must(t, in.install(InstallOptions{User: "a", UseExistingData: true}))
+	if done := mustInstall(t, in, InstallOptions{User: "a", UseExistingData: true}); done != (Installed{Account: `PC\a`}) {
+		t.Errorf("new token: %+v", done)
+	}
 	same("confirmed", 1) // api.token
+
+	// Another user gets the same token, so the first one still has access.
+	before = snapshot(t, in.dir)
+	if done := mustInstall(t, in, InstallOptions{User: "b", UseExistingData: true}); done != (Installed{Account: `PC\b`, TokenKept: true}) {
+		t.Errorf("old token: %+v", done)
+	}
+	same("again", 0)
 }
 
 func TestInstallAcceptsAnEmptyFolder(t *testing.T) {
 	in, _ := newInstaller(t)
 	must(t, os.Mkdir(in.dir, 0o700))
-	must(t, in.install(InstallOptions{User: "a"}))
+	mustInstall(t, in, InstallOptions{User: "a"})
 }
 
 func TestInstallFailuresOfTheManager(t *testing.T) {
@@ -212,12 +229,12 @@ func TestInstallFailuresOfTheManager(t *testing.T) {
 	// Create may have failed because someone else just made the service.
 	in, m := newInstaller(t)
 	m.fail["create "+Name] = bad
-	if err := in.install(InstallOptions{User: "a"}); !errors.Is(err, bad) || slices.Contains(m.calls, "delete "+Name) {
+	if _, err := in.install(InstallOptions{User: "a"}); !errors.Is(err, bad) || slices.Contains(m.calls, "delete "+Name) {
 		t.Errorf("create: err %v, calls %q", err, m.calls)
 	}
 	in, m = newInstaller(t)
 	m.fail["start "+Name] = bad
-	err := in.install(InstallOptions{User: "a"})
+	_, err := in.install(InstallOptions{User: "a"})
 	if !errors.Is(err, bad) || !slices.Equal(m.calls[len(m.calls)-2:], []string{"stop " + Name, "delete " + Name}) {
 		t.Errorf("start: err %v, calls %q", err, m.calls)
 	}

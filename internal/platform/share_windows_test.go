@@ -118,16 +118,19 @@ func TestLookupUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := LookupUser(domain + `\` + account)
-	if err != nil || !got.Equals(sid) {
-		t.Errorf("%v, %v", got, err)
+	full := domain + `\` + account
+	for _, name := range []string{full, strings.ToUpper(full)} {
+		got, resolved, err := LookupUser(name)
+		if err != nil || !got.Equals(sid) || resolved != full {
+			t.Errorf("%q gave %v %q, %v", name, got, resolved, err)
+		}
 	}
 	everyone, _, _, err := mustSID("S-1-1-0").LookupAccount("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"", everyone, `NT AUTHORITY\SYSTEM`, "optimus-sentinel-no-such-user"} {
-		if sid, err := LookupUser(name); err == nil {
+		if sid, _, err := LookupUser(name); err == nil {
 			t.Errorf("%q gave %s", name, sid)
 		}
 	}

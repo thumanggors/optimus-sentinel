@@ -153,6 +153,10 @@ func (scm) Delete(name string) error {
 // process. Otherwise it does nothing and hosted is false.
 func Host(program Program) (code int, hosted bool) {
 	is, err := svc.IsWindowsService()
+	if err != nil {
+		// If this is a service after all, Windows will give up on it.
+		reportEvent("tidak bisa dipastikan apakah program dijalankan sebagai service: " + err.Error())
+	}
 	if err != nil || !is {
 		return 0, false
 	}

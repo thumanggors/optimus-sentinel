@@ -218,12 +218,18 @@ func install(args []string, misuse func(string) int, stdout, stderr io.Writer) i
 	case smartctlGiven && !filepath.IsAbs(o.Smartctl): // an empty one must not mean the default
 		return misuse("--smartctl harus berupa path absolut")
 	}
-	if err := installService(o); err != nil {
+	done, err := installService(o)
+	if err != nil {
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
 		return exitFailed
 	}
-	fmt.Fprintf(stdout, "Service %s terpasang dan berjalan. Token API ada di %s\n",
-		service.Name, filepath.Join(platform.DefaultDataDir(), api.TokenFile))
+	token := filepath.Join(platform.DefaultDataDir(), api.TokenFile)
+	fmt.Fprintf(stdout, "Service %s terpasang dan berjalan.\nToken API ada di %s dan bisa dibaca oleh %s\n",
+		service.Name, token, printable(done.Account))
+	if done.TokenKept {
+		fmt.Fprint(stdout, "Catatan: token yang sudah ada tetap dipakai, jadi siapa pun yang pernah membacanya masih bisa memakai API. "+
+			"Untuk mencabut akses itu, jalankan uninstall, hapus api.token, lalu install lagi dengan --use-existing-data.\n")
+	}
 	return 0
 }
 

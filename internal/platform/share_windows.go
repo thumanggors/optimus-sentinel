@@ -7,17 +7,23 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// LookupUser returns the SID of a user account. Groups are refused, because
-// whoever gets access through it is meant to be one person.
-func LookupUser(name string) (*windows.SID, error) {
+// LookupUser returns the SID of a user account and its full name, DOMAIN\name.
+// Groups are refused, because whoever gets access through it is meant to be one
+// person.
+func LookupUser(name string) (sid *windows.SID, account string, err error) {
 	sid, _, kind, err := windows.LookupSID("", name)
 	if err != nil {
-		return nil, fmt.Errorf("pengguna %q tidak ditemukan: %w", name, err)
+		return nil, "", fmt.Errorf("pengguna %q tidak ditemukan: %w", name, err)
 	}
 	if kind != windows.SidTypeUser {
-		return nil, fmt.Errorf("%q bukan akun pengguna", name)
+		return nil, "", fmt.Errorf("%q bukan akun pengguna", name)
 	}
-	return sid, nil
+	// Windows may have found another account than the one that was meant.
+	short, domain, _, err := sid.LookupAccount("")
+	if err != nil {
+		return nil, "", fmt.Errorf("nama lengkap akun %q tidak bisa dibaca: %w", name, err)
+	}
+	return sid, domain + `\` + short, nil
 }
 
 // ShareRead lets one user read the file at path. SYSTEM and Administrators keep

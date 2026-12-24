@@ -25,7 +25,7 @@ import (
 const fakeEnv = "SENTINEL_TEST_SMARTCTL"
 
 func TestMain(m *testing.M) {
-	installService = func(service.InstallOptions) error { panic("a test reached the service manager") }
+	installService = func(service.InstallOptions) (service.Installed, error) { panic("a test reached the service manager") }
 	uninstallService = func() error { panic("a test reached the service manager") }
 	report := os.Getenv(fakeEnv)
 	switch {

@@ -26,7 +26,7 @@ Hapus (folder data tidak disentuh):
 var errManual = errors.New("pakai systemd")
 
 // Install is not available on Linux, see ManualSteps.
-func Install(InstallOptions) error { return errManual }
+func Install(InstallOptions) (Installed, error) { return Installed{}, errManual }
 
 // Uninstall is not available on Linux, see ManualSteps.
 func Uninstall() error { return errManual }

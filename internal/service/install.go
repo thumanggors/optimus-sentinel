@@ -19,3 +19,9 @@ type InstallOptions struct {
 	Smartctl        string // "" = the configured one, or platform.DefaultSmartctl
 	UseExistingData bool   // the content of the data folder is known to be trustworthy
 }
+
+// Installed is what whoever installed the service should know about it.
+type Installed struct {
+	Account   string // the full name of InstallOptions.User
+	TokenKept bool   // the token existed before, so whoever knows it still has access
+}

@@ -33,7 +33,7 @@ type installer struct {
 	exe, dir    string
 	checkBinary func(path string) error
 	secureDir   func(path string) error
-	lookup      func(user string) (*windows.SID, error)
+	lookup      func(user string) (sid *windows.SID, account string, err error)
 	share       func(path string, user *windows.SID) error
 }
 
@@ -48,10 +48,10 @@ func newRealInstaller() (*installer, error) {
 }
 
 // Install registers this program as a service that runs as SYSTEM, and starts it.
-func Install(o InstallOptions) error {
+func Install(o InstallOptions) (Installed, error) {
 	in, err := newRealInstaller()
 	if err != nil {
-		return err
+		return Installed{}, err
 	}
 	return in.install(o)
 }
@@ -59,40 +59,41 @@ func Install(o InstallOptions) error {
 // Uninstall stops and removes the service. The data folder is left alone.
 func Uninstall() error { return uninstall(scm{}) }
 
-func (in *installer) install(o InstallOptions) error {
+func (in *installer) install(o InstallOptions) (done Installed, err error) {
 	// Whoever can change these files would become SYSTEM.
 	if err := in.checkBinary(in.exe); err != nil {
-		return fmt.Errorf("program ini tidak bisa dijadikan service: %w", err)
+		return done, fmt.Errorf("program ini tidak bisa dijadikan service: %w", err)
 	}
 	if o.Smartctl != "" {
 		if err := in.checkBinary(o.Smartctl); err != nil {
-			return fmt.Errorf("smartctl tidak dipakai: %w", err)
+			return done, fmt.Errorf("smartctl tidak dipakai: %w", err)
 		}
 	}
-	user, err := in.lookup(o.User)
+	user, account, err := in.lookup(o.User)
 	if err != nil {
-		return err
+		return done, err
 	}
 	switch exists, err := in.manager.Exists(Name); {
 	case err != nil:
-		return err
+		return done, err
 	case exists:
-		return fmt.Errorf("service %s sudah terpasang", Name)
+		return done, fmt.Errorf("service %s sudah terpasang", Name)
 	}
 
-	if err := in.prepareData(o, user); err != nil {
-		return err
+	kept, err := in.prepareData(o, user)
+	if err != nil {
+		return done, err
 	}
 	if err := in.manager.Create(Name, in.exe, []string{"run"}); err != nil {
-		return in.dataRemains(err)
+		return done, in.dataRemains(err)
 	}
 	if err := in.manager.Start(Name); err != nil {
 		if undo := remove(in.manager); undo != nil {
-			return fmt.Errorf("%w; service juga tidak bisa dihapus lagi, jalankan uninstall: %w", err, undo)
+			return done, fmt.Errorf("%w; service juga tidak bisa dihapus lagi, jalankan uninstall: %w", err, undo)
 		}
-		return in.dataRemains(fmt.Errorf("%w; service sudah dihapus lagi", err))
+		return done, in.dataRemains(fmt.Errorf("%w; service sudah dihapus lagi", err))
 	}
-	return nil
+	return Installed{Account: account, TokenKept: kept}, nil
 }
 
 func (in *installer) dataRemains(err error) error {
@@ -100,52 +101,55 @@ func (in *installer) dataRemains(err error) error {
 }
 
 // prepareData creates the data folder with the token and, if needed, the config.
-// Files that are already there keep their content.
-func (in *installer) prepareData(o InstallOptions, user *windows.SID) error {
+// Files that are already there keep their content, also the token: tokenKept.
+func (in *installer) prepareData(o InstallOptions, user *windows.SID) (tokenKept bool, err error) {
 	if err := in.secureDir(in.dir); err != nil {
-		return err
+		return false, err
 	}
 	// Only now, because from here on no user can add anything.
 	entries, err := os.ReadDir(in.dir)
 	if err != nil {
-		return fmt.Errorf("isi folder data tidak bisa diperiksa: %w", err)
+		return false, fmt.Errorf("isi folder data tidak bisa diperiksa: %w", err)
 	}
 	if len(entries) > 0 && !o.UseExistingData {
-		return fmt.Errorf("folder data %q sudah berisi file, dan asal file itu tidak bisa dipastikan. "+
+		return false, fmt.Errorf("folder data %q sudah berisi file, dan asal file itu tidak bisa dipastikan. "+
 			"Periksa isinya, lalu tambahkan --use-existing-data bila memang milik pemasangan sebelumnya", in.dir)
 	}
 	c, err := config.Load(in.dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if o.Smartctl != "" && !strings.EqualFold(filepath.Clean(o.Smartctl), filepath.Clean(c.Smartctl)) {
 		for _, e := range entries {
 			if strings.EqualFold(e.Name(), "config.json") {
-				return errors.New("config.json yang sudah ada menyebut smartctl lain dan tidak diubah. " +
+				return false, errors.New("config.json yang sudah ada menyebut smartctl lain dan tidak diubah. " +
 					"Pasang tanpa --smartctl, atau ubah dulu file itu")
 			}
 		}
 		c.Smartctl = o.Smartctl
 		if err := config.Save(in.dir, c); err != nil {
-			return err
+			return false, err
 		}
 	}
 	// The service would refuse it too, but then it would already exist.
 	if err := in.checkBinary(c.Smartctl); err != nil {
-		return fmt.Errorf("smartctl tidak dipakai: %w", err)
+		return false, fmt.Errorf("smartctl tidak dipakai: %w", err)
+	}
+	for _, e := range entries {
+		tokenKept = tokenKept || strings.EqualFold(e.Name(), api.TokenFile)
 	}
 	if _, err := api.EnsureToken(in.dir); err != nil {
-		return err
+		return false, err
 	}
 	if err := in.share(filepath.Join(in.dir, api.TokenFile), user); err != nil {
-		return in.dataRemains(fmt.Errorf("izin baca token API tidak bisa diberikan: %w", err))
+		return false, in.dataRemains(fmt.Errorf("izin baca token API tidak bisa diberikan: %w", err))
 	}
 	// The new files must pass the check that the service makes at every start. They
 	// do not if Windows is set to make the person, not the group, their owner.
 	if err := in.secureDir(in.dir); err != nil {
-		return in.dataRemains(err)
+		return false, in.dataRemains(err)
 	}
-	return nil
+	return tokenKept, nil
 }
 
 func uninstall(m manager) error {
