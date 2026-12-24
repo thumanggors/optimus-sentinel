@@ -250,3 +250,39 @@ func TestDeviceByID(t *testing.T) {
 		t.Errorf("missing = %+v, %v", got, ok)
 	}
 }
+
+// After the clock was set back, a row must not wait until the old time returns.
+func TestDueFarInTheFuture(t *testing.T) {
+	s := newStore(t)
+	a := queuedAlert(device(t, s, "a"), "c1", alert.Critical)
+	must(t, s.SaveAlertAndQueue(&a, []string{"webhook"}, t0))
+	for ahead, want := range map[time.Duration]int{
+		0: 1, time.Second: 0, 6 * time.Hour: 0, 6*time.Hour + time.Nanosecond: 1, 1000 * time.Hour: 1,
+	} {
+		if got := len(due(t, s, "webhook", t0.Add(-ahead))); got != want {
+			t.Errorf("due %v ahead: %d rows, want %d", ahead, got, want)
+		}
+	}
+	all, err := s.Due("webhook", t0, -1)
+	must(t, err)
+	if len(all) != 1 {
+		t.Errorf("no limit: %d rows", len(all))
+	}
+}
+
+func TestFinishedEntryStaysFinished(t *testing.T) {
+	s := newStore(t)
+	a := queuedAlert(device(t, s, "a"), "c1", alert.Critical)
+	must(t, s.SaveAlertAndQueue(&a, []string{"webhook"}, t0))
+	id := due(t, s, "webhook", t0)[0].ID
+	must(t, s.Finish(id, 1, true, t0))
+	if err := s.Reschedule(id, 2, t0); err == nil {
+		t.Error("finished entry rescheduled")
+	}
+	if err := s.Finish(id, 2, false, t0); err == nil {
+		t.Error("finished entry finished again")
+	}
+	if n := count(t, s, `SELECT count(*) FROM outbox WHERE attempts = 1 AND ok = 1`); n != 1 {
+		t.Error("finished entry changed")
+	}
+}

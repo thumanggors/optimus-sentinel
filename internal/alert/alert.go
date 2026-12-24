@@ -119,10 +119,8 @@ func Evaluate(active []Alert, in EvalInput) (changed []Alert, notify []Alert) {
 			}
 		}
 		// No reminder while the drive looks better. A frozen streak says nothing,
-		// so silence does not stop the reminders. A notification from the future
-		// was sent with a wrong clock.
-		if a.State == "open" && a.Severity == Critical && !better &&
-			in.Now.Sub(a.LastNotifiedAt).Abs() >= remindEvery {
+		// so silence does not stop the reminders.
+		if !better && reminderDue(a, in.Now) {
 			send = true
 		}
 		emit(a, send)
@@ -138,6 +136,24 @@ func Evaluate(active []Alert, in EvalInput) (changed []Alert, notify []Alert) {
 		emit(a, true)
 	}
 	return changed, notify
+}
+
+// Remind returns copies of the alerts to send again for a drive that cannot be
+// evaluated now, such as one in standby. The input is not modified.
+func Remind(active []Alert, now time.Time) (due []Alert) {
+	for _, a := range active {
+		if reminderDue(a, now) {
+			a.LastNotifiedAt = now
+			due = append(due, a)
+		}
+	}
+	return due
+}
+
+// reminderDue reports whether an unacknowledged critical alert was last sent
+// remindEvery ago. A notification from the future was sent with a wrong clock.
+func reminderDue(a Alert, now time.Time) bool {
+	return a.State == "open" && a.Severity == Critical && now.Sub(a.LastNotifiedAt).Abs() >= remindEvery
 }
 
 // conditions lists what is wrong now, at most once per rule.

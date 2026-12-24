@@ -386,3 +386,31 @@ func TestWornOutThreshold(t *testing.T) {
 		}
 	}
 }
+
+func TestRemind(t *testing.T) {
+	now := t0.Add(48 * time.Hour)
+	open := func(rule string, severity Severity, state State, notified time.Time) Alert {
+		return Alert{ID: 1, RuleID: rule, Severity: severity, State: state, LastNotifiedAt: notified, OKStreak: 1}
+	}
+	active := []Alert{
+		open("day", Critical, "open", now.Add(-24*time.Hour)),
+		open("early", Critical, "open", now.Add(-24*time.Hour+time.Second)),
+		open("never", Critical, "open", time.Time{}),
+		open("future", Critical, "open", now.Add(24*time.Hour)),
+		open("warning", Warning, "open", t0),
+		open("acknowledged", Critical, "acknowledged", t0),
+		open("resolved", Critical, "resolved", t0),
+	}
+	before := slices.Clone(active)
+	due := Remind(active, now)
+	eq(t, rules(due), rules([]Alert{active[0], active[2], active[3]}))
+	for _, a := range due {
+		if !a.LastNotifiedAt.Equal(now) || a.ID != 1 || a.OKStreak != 1 {
+			t.Errorf("due = %+v", a)
+		}
+	}
+	if !slices.Equal(active, before) {
+		t.Error("input was modified")
+	}
+	eq(t, len(Remind(due, now.Add(time.Hour))), 0)
+}

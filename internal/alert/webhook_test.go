@@ -434,3 +434,54 @@ func TestCookieJarNotUsed(t *testing.T) {
 		t.Errorf("caller's jar was changed: %v", stored)
 	}
 }
+
+func TestSingleAttempt(t *testing.T) {
+	for status, permanent := range map[int]bool{400: true, 404: true, 302: true, 429: false, 500: false, 503: false} {
+		var hits atomic.Int32
+		var waits []time.Duration
+		srv := statusServer(t, &hits, status)
+		w := Webhook{URL: srv.URL + "/token-marker", Secret: []byte(testSecret), Sleep: fakeSleep(&waits), SingleAttempt: true}
+		attempts, err := w.Send(context.Background(), testAlert, testDevice)
+		if attempts != 1 || hits.Load() != 1 || len(waits) != 0 || err == nil {
+			t.Fatalf("%d: attempts = %d, hits = %d, waits = %v, err = %v", status, attempts, hits.Load(), waits, err)
+		}
+		if errors.Is(err, ErrPermanent) != permanent {
+			t.Errorf("%d: permanent = %v", status, !permanent)
+		}
+		assertClean(t, err)
+	}
+}
+
+func TestPermanentErrors(t *testing.T) {
+	secret := []byte(testSecret)
+	for name, w := range map[string]Webhook{
+		"no URL":    {Secret: secret},
+		"plain URL": {URL: "http://example.com/token-marker", Secret: secret},
+		"no secret": {URL: "https://example.com"},
+	} {
+		w.Client = noNetwork(t)
+		attempts, err := w.Send(context.Background(), testAlert, testDevice)
+		if attempts != 0 || !errors.Is(err, ErrPermanent) {
+			t.Errorf("%s: attempts = %d, err = %v", name, attempts, err)
+		}
+		assertClean(t, err)
+	}
+
+	// Neither a network error nor a shutdown says anything about the alert.
+	ctx, cancel := context.WithCancel(context.Background())
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("refused")
+	})}
+	var waits []time.Duration
+	w := Webhook{URL: "https://example.com", Secret: secret, Client: client, Sleep: fakeSleep(&waits), SingleAttempt: true}
+	if _, err := w.Send(ctx, testAlert, testDevice); err == nil || errors.Is(err, ErrPermanent) {
+		t.Errorf("network error: %v", err)
+	}
+	client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		cancel()
+		return nil, context.Canceled
+	})
+	if _, err := w.Send(ctx, testAlert, testDevice); !errors.Is(err, context.Canceled) || errors.Is(err, ErrPermanent) {
+		t.Errorf("cancelled: %v", err)
+	}
+}

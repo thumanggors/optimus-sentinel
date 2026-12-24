@@ -55,12 +55,22 @@ func (s *Store) SaveAlertAndQueue(a *alert.Alert, channels []string, now time.Ti
 const queuedColumns = `id, alert_id, device_id, rule_id, severity, state, message, opened_at,
 	attempts, created_at, due_at`
 
-// Due returns up to limit unfinished entries of a channel that are due at now,
-// the most severe first and then in the order they were queued.
+// MaxDueAhead is the longest wait an entry may be given.
+const MaxDueAhead = 6 * time.Hour
+
+// IsDue reports whether an entry with this due time is due at now. One further
+// ahead than MaxDueAhead got its time before the clock was set back.
+func IsDue(due, now time.Time) bool {
+	return !due.After(now) || due.After(now.Add(MaxDueAhead))
+}
+
+// Due returns up to limit unfinished entries of a channel for which IsDue holds
+// at now, the most severe first and then in the order they were queued. A
+// negative limit means all of them.
 func (s *Store) Due(channel string, now time.Time, limit int) ([]Queued, error) {
 	return s.queued(`SELECT `+queuedColumns+` FROM outbox
-		WHERE channel = ? AND done_at IS NULL AND due_at <= ?
-		ORDER BY severity DESC, id LIMIT ?`, channel, formatTime(now), limit)
+		WHERE channel = ? AND done_at IS NULL AND (due_at <= ? OR due_at > ?)
+		ORDER BY severity DESC, id LIMIT ?`, channel, formatTime(now), formatTime(now.Add(MaxDueAhead)), limit)
 }
 
 // After returns up to limit entries of a channel queued after the entry id,
@@ -103,17 +113,17 @@ func (s *Store) queued(query string, args ...any) ([]Queued, error) {
 
 // Reschedule records the attempts made so far and when to try again.
 func (s *Store) Reschedule(id int64, attempts int, due time.Time) error {
-	return s.updateQueued("reschedule", id, `UPDATE outbox SET attempts = ?, due_at = ? WHERE id = ?`,
+	return s.updateQueued("reschedule", id, `UPDATE outbox SET attempts = ?, due_at = ? WHERE id = ? AND done_at IS NULL`,
 		attempts, formatTime(due), id)
 }
 
 // Finish marks an entry as sent, or as given up when ok is false.
 func (s *Store) Finish(id int64, attempts int, ok bool, at time.Time) error {
-	return s.updateQueued("finish", id, `UPDATE outbox SET attempts = ?, ok = ?, done_at = ? WHERE id = ?`,
+	return s.updateQueued("finish", id, `UPDATE outbox SET attempts = ?, ok = ?, done_at = ? WHERE id = ? AND done_at IS NULL`,
 		attempts, ok, formatTime(at), id)
 }
 
-// updateQueued runs an update of the single entry id.
+// updateQueued runs an update of the single unfinished entry id.
 func (s *Store) updateQueued(what string, id int64, query string, args ...any) error {
 	res, err := s.db.Exec(query, args...)
 	if err != nil {
@@ -121,7 +131,7 @@ func (s *Store) updateQueued(what string, id int64, query string, args ...any) e
 	}
 	n, err := res.RowsAffected()
 	if err == nil && n == 0 {
-		err = fmt.Errorf("%s queued alert: no entry with id %d", what, id)
+		err = fmt.Errorf("%s queued alert: no unfinished entry with id %d", what, id)
 	}
 	return err
 }

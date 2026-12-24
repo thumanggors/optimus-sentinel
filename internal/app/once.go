@@ -35,6 +35,9 @@ type Notifier interface {
 	Send(ctx context.Context, a alert.Alert, d model.Device) (int, error)
 }
 
+// directTimeout limits the sending of alerts that could not be queued.
+var directTimeout = 10 * time.Second
+
 type App struct {
 	Collector collector.Collector
 	Store     *store.Store     // nil = no database: assess only, send only critical alerts
@@ -46,6 +49,10 @@ type App struct {
 	// OnReports, if set, receives the reports before alerts are delivered,
 	// because delivery can block for a long time.
 	OnReports func([]DeviceReport)
+	// Channels, if not empty, are the outbox channels in which alerts are queued
+	// instead of being sent. The Notifier then only gets the critical alerts that
+	// could not be stored. It may be changed between runs.
+	Channels []string
 }
 
 // DeviceReport is the result for one drive. Device has no ID when the drive
@@ -75,7 +82,7 @@ type outgoing struct {
 }
 
 // RunOnce reads every drive once, stores and assesses the readings, and then
-// delivers the alerts. A failure of one drive is in its report. The returned
+// delivers the alerts that were not queued. A failure of one drive is in its report. The returned
 // error covers the run itself and failed deliveries. Only when the drives could
 // not be read are there no reports with it: a failing database must not hide a
 // failing drive.
@@ -117,7 +124,11 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 	if a.OnReports != nil {
 		a.OnReports(reports)
 	}
-	return reports, errors.Join(storeErr, a.deliver(ctx, queue))
+	send := a.deliver
+	if len(a.Channels) > 0 {
+		send = a.sendDirect
+	}
+	return reports, errors.Join(storeErr, send(ctx, queue))
 }
 
 // match finds the stored devices that the readings belong to. If the database
@@ -357,7 +368,7 @@ func (a *App) absentDue(id string, now time.Time) (bool, error) {
 	return false, nil
 }
 
-// process stores and assesses one reading and returns the alerts to deliver. A
+// process stores and assesses one reading and returns the alerts to send. A
 // storage error is added to the report and does not stop the remaining steps.
 func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 	report := DeviceReport{Device: r.stored, Status: r.status, Err: r.err}
@@ -399,7 +410,16 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 
 	report.Assessment = scoring.Assess(scoring.Input{Device: report.Device, History: history, Now: now})
 	if r.status == "standby" {
-		return report, nil
+		if len(a.Channels) == 0 || id == "" {
+			return report, nil
+		}
+		// Nothing new is known, but a failing drive must not fall silent by sleeping.
+		active, err := a.Store.ActiveAlerts(id)
+		fail(err)
+		due := alert.Remind(active, now)
+		queue, err := a.saveAlerts(report.Device, due, due, now)
+		fail(err)
+		return report, queue
 	}
 	if !partial {
 		fail(a.Store.SaveAssessment(id, now, report.Assessment))
@@ -417,20 +437,39 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 		DeviceID: id, Assessment: report.Assessment, FailedReads: failedReads(history),
 		NewDevice: isNew, FirmwareChanged: firmwareChanged, Partial: partial, Now: now,
 	})
+	queue, err := a.saveAlerts(report.Device, changed, notify, now)
+	fail(err)
+	return report, queue
+}
+
+// saveAlerts stores the changed alerts of a drive, and queues those in notify if
+// there are Channels. It returns the alerts that are left to send.
+func (a *App) saveAlerts(d model.Device, changed, notify []alert.Alert, now time.Time) ([]outgoing, error) {
+	var errs []error
 	savedID := map[string]int64{} // by rule
 	for i := range changed {
-		if id == "" {
+		if d.ID == "" {
 			break
 		}
-		if err := a.Store.SaveAlert(&changed[i]); err != nil {
-			fail(err)
+		x := &changed[i]
+		var err error
+		if len(a.Channels) > 0 && slices.ContainsFunc(notify, func(n alert.Alert) bool { return n.RuleID == x.RuleID }) {
+			err = a.Store.SaveAlertAndQueue(x, a.Channels, now)
+		} else {
+			err = a.Store.SaveAlert(x)
+		}
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		savedID[changed[i].RuleID] = changed[i].ID
+		savedID[x.RuleID] = x.ID
 	}
 	var queue []outgoing
 	for _, n := range notify {
 		saved, ok := savedID[n.RuleID]
+		if ok && len(a.Channels) > 0 {
+			continue // queued
+		}
 		if ok {
 			n.ID = saved
 		}
@@ -438,10 +477,10 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 		// is worth sending each time. The one-time events device_new and
 		// firmware_changed are lost, and only the error in the report tells of it.
 		if ok || n.Severity == alert.Critical {
-			queue = append(queue, outgoing{n, report.Device})
+			queue = append(queue, outgoing{n, d})
 		}
 	}
-	return report, queue
+	return queue, errors.Join(errs...)
 }
 
 // saveDevice stores the drive of a successful reading and returns it as stored.
@@ -528,6 +567,40 @@ func (a *App) deliver(ctx context.Context, queue []outgoing) error {
 		}
 		if err := a.Store.RecordDelivery(o.alert.ID, channel, err == nil, attempts, a.now()); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sendDirect sends the alerts that could not be queued, all at once so that a
+// slow answer to one does not use up the time of the others. It returns after
+// directTimeout even if the notifier does not.
+func (a *App) sendDirect(ctx context.Context, queue []outgoing) error {
+	if a.Notifier == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, directTimeout)
+	defer cancel()
+	notifier := a.Notifier
+	results := make([]chan error, len(queue))
+	for i, o := range queue {
+		result := make(chan error, 1)
+		results[i] = result
+		go func() {
+			_, err := notifier.Send(ctx, o.alert, o.device)
+			result <- err
+		}()
+	}
+	var errs []error
+	for i, o := range queue {
+		var err error
+		select {
+		case err = <-results[i]:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("alert %s untuk %s tidak terkirim: %w", o.alert.RuleID, o.device.Path, err))
 		}
 	}
 	return errors.Join(errs...)

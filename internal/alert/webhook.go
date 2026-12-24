@@ -25,7 +25,20 @@ type Webhook struct {
 	Secret []byte
 	Client *http.Client                               // nil = http.DefaultClient
 	Sleep  func(context.Context, time.Duration) error // nil = wait for real
+	// SingleAttempt makes Send return after one request, for a caller that
+	// schedules the retries itself.
+	SingleAttempt bool
 }
+
+// ErrPermanent matches, with errors.Is, a failure that would only repeat: the
+// server refused the request, or none can be made with these settings.
+var ErrPermanent = errors.New("webhook: retrying will not help")
+
+// permanent marks an error as ErrPermanent and leaves its text as it is.
+type permanent struct{ error }
+
+func (p permanent) Is(target error) bool { return target == ErrPermanent }
+func (p permanent) Unwrap() error        { return p.error }
 
 const (
 	signatureHeader  = "X-Sentinel-Signature"
@@ -63,15 +76,15 @@ func (s Severity) name() string {
 	return "unknown"
 }
 
-// Send posts the alert, retrying network errors, 429 and 5xx. It blocks between
-// attempts, for up to 36 minutes in total unless ctx is cancelled. attempts is
-// the number of requests made.
+// Send posts the alert, retrying network errors, 429 and 5xx unless
+// SingleAttempt is set. It blocks between attempts, for up to 36 minutes in
+// total unless ctx is cancelled. attempts is the number of requests made.
 func (w Webhook) Send(ctx context.Context, a Alert, dev model.Device) (attempts int, err error) {
 	if len(w.Secret) == 0 {
-		return 0, errors.New("webhook: secret is empty")
+		return 0, permanent{errors.New("webhook: secret is empty")}
 	}
 	if err := checkURL(w.URL); err != nil {
-		return 0, err
+		return 0, permanent{err}
 	}
 	body, err := json.Marshal(payload{
 		SchemaVersion: 1,
@@ -100,7 +113,7 @@ func (w Webhook) Send(ctx context.Context, a Alert, dev model.Device) (attempts 
 		}
 		attempts++
 		retry, err := post(ctx, client, w.URL, signature, body)
-		if err == nil || !retry || attempts > len(retryDelays) {
+		if err == nil || !retry || w.SingleAttempt || attempts > len(retryDelays) {
 			return attempts, err
 		}
 		if waitErr := sleep(ctx, retryDelays[attempts-1]); waitErr != nil {
@@ -162,7 +175,7 @@ func post(ctx context.Context, client *http.Client, target, signature string, bo
 	defer cancel()
 	req, err := http.NewRequestWithContext(attempt, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return false, errors.New("webhook: cannot build the request")
+		return false, permanent{errors.New("webhook: cannot build the request")}
 	}
 	// The transport logs bytes a server sends past Content-Length on an idle
 	// connection. A connection that is never idle keeps them out of our log.
@@ -189,8 +202,11 @@ func post(ctx context.Context, client *http.Client, target, signature string, bo
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return false, nil
 	}
-	retry = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-	return retry, fmt.Errorf("webhook: server answered status %d", resp.StatusCode)
+	err = fmt.Errorf("webhook: server answered status %d", resp.StatusCode)
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return true, err
+	}
+	return false, permanent{err}
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
