@@ -117,3 +117,34 @@ func TestWearUnavailableReasons(t *testing.T) {
 		t.Run(name, func(t *testing.T) { unavailable(t, c.in, c.want) })
 	}
 }
+
+func noUsed() model.Metrics { m := healthy(); m.PercentageUsed = nil; return m }
+
+// A newest sample without percentage_used must not hide that the last known
+// value already reached 100.
+func TestWearUsedUpBeforeTrailingNil(t *testing.T) {
+	pts := []pt{{60, used(104)}, {40, used(105)}, {20, used(110)}, {0, noUsed()}}
+	unavailable(t, series(pts...), "100%")
+
+	for i := range pts {
+		pts[i].m.BytesWritten = model.Ptr(uint64(297e12 + float64(i)*1e12))
+	}
+	unavailable(t, rated(600e12, pts...), "100%")
+}
+
+func TestWearWhenPercentageUsedDrops(t *testing.T) {
+	pts := []pt{{60, used(10)}, {40, used(11)}, {20, used(20)}, {0, used(13)}}
+	unavailable(t, series(pts...), "turun")
+	unavailable(t, series(append(pts, pt{0, noUsed()})...), "turun")
+
+	pts[0].m.BytesWritten = model.Ptr(uint64(297e12))
+	pts[3].m.BytesWritten = model.Ptr(uint64(300e12))
+	w := Assess(rated(600e12, pts...)).Wear
+	eq(t, w.Method, "tbw")
+	eq(t, w.MinDays, 4800)
+	eq(t, w.MaxDays, 8000)
+}
+
+func TestWholeDaysNeverNegative(t *testing.T) {
+	eq(t, wholeDays(-32.5), 0)
+}

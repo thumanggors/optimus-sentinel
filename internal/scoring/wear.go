@@ -36,7 +36,7 @@ func estimateWear(d model.Device, h []model.Snapshot) WearEstimate {
 	case len(h) == 0:
 		return noWear("Belum ada riwayat pembacaan yang berhasil")
 	}
-	if p := h[len(h)-1].Metrics.PercentageUsed; p != nil && *p >= 100 {
+	if p := lastPercentageUsed(h); p != nil && *p >= 100 {
 		return noWear("Perkiraan keausan dari vendor sudah mencapai 100%")
 	}
 	byUsed := wearFromPercentageUsed(h)
@@ -47,6 +47,16 @@ func estimateWear(d model.Device, h []model.Snapshot) WearEstimate {
 		return byTBW
 	}
 	return byUsed
+}
+
+// lastPercentageUsed is the newest known value, or nil when no sample has one.
+func lastPercentageUsed(h []model.Snapshot) *int {
+	for _, s := range slices.Backward(h) {
+		if p := s.Metrics.PercentageUsed; p != nil {
+			return p
+		}
+	}
+	return nil
 }
 
 // wearPoint is the first observation of a percentage_used value.
@@ -79,6 +89,8 @@ func wearFromPercentageUsed(h []model.Snapshot) WearEstimate {
 	switch {
 	case !seen:
 		return noWear("Data keausan dari vendor tidak tersedia")
+	case last.used < highest:
+		return noWear("Nilai keausan dari vendor turun dari nilai sebelumnya, laju tidak dapat dihitung")
 	case last.at.Sub(first.at) < wearMinSpan:
 		return noWear("Riwayat keausan belum mencakup 30 hari")
 	case last.used-first.used < wearMinRise:
@@ -144,14 +156,14 @@ func wearRange(method string, remaining, slowest, fastest float64) WearEstimate 
 	return w
 }
 
-// wholeDays rounds down and limits the result, which a tiny rate would
-// otherwise push past the range of int.
+// wholeDays rounds down and keeps the result between 0 and wearMaxDays; a tiny
+// rate would otherwise push it past the range of int.
 func wholeDays(days float64) int {
 	if !(days < wearMaxDays) { // also catches infinity and NaN
 		return wearMaxDays
 	}
 	// The margin keeps rounding error from losing a whole day.
-	return int(math.Floor(days + 1e-6))
+	return max(0, int(math.Floor(days+1e-6)))
 }
 
 func daysBetween(from, to time.Time) float64 {
