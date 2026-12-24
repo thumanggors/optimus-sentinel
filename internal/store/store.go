@@ -283,8 +283,8 @@ func rawDue(tx *sql.Tx, sn model.Snapshot, at string) (bool, error) {
 		var same bool
 		// column is one of the constants below, never input.
 		err := tx.QueryRow(`SELECT `+column+` IS ? FROM snapshots
-			WHERE device_id = ? AND taken_at <= ? AND `+column+` IS NOT NULL
-			ORDER BY taken_at DESC, id DESC LIMIT 1`, value, sn.DeviceID, at).Scan(&same)
+			WHERE device_id = ? AND `+column+` IS NOT NULL
+			ORDER BY id DESC LIMIT 1`, value, sn.DeviceID).Scan(&same)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, nil // first time the value is known
 		}
@@ -316,15 +316,16 @@ func rawDue(tx *sql.Tx, sn model.Snapshot, at string) (bool, error) {
 	return false, nil
 }
 
-// History returns the snapshots of a device taken at or after since, oldest
-// first. A zero since returns all of them.
+// History returns the snapshots of a device taken at or after since, in the order
+// they were saved: the clock may have been wrong for some of them. A zero since
+// returns all of them.
 func (s *Store) History(deviceID string, since time.Time) ([]model.Snapshot, error) {
 	from := ""
 	if !since.IsZero() {
 		from = formatTime(since)
 	}
 	rows, err := s.db.Query(`SELECT device_id, taken_at, status, firmware, `+metricColumns+`
-		FROM snapshots WHERE device_id = ? AND taken_at >= ? ORDER BY taken_at, id`, deviceID, from)
+		FROM snapshots WHERE device_id = ? AND taken_at >= ? ORDER BY id`, deviceID, from)
 	if err != nil {
 		return nil, err
 	}

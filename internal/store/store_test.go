@@ -190,7 +190,8 @@ func TestHistoryOrderSinceAndUTC(t *testing.T) {
 
 	h, err := s.History(id, time.Time{})
 	must(t, err)
-	want := []time.Time{first, t0.Add(time.Second), t0.Add(2 * time.Hour)}
+	// In the order they were saved: the clock may have been wrong for a while.
+	want := []time.Time{t0.Add(2 * time.Hour), first, t0.Add(time.Second)}
 	if len(h) != len(want) {
 		t.Fatalf("len = %d", len(h))
 	}
@@ -404,6 +405,22 @@ func TestRawStoredOnChange(t *testing.T) {
 		set(&m)
 		save("ok", m, 7+i) // first appearance counts as a change
 		save("ok", m, 7+i)
+	}
+}
+
+func TestFutureSampleDoesNotHideAChangeFromRaw(t *testing.T) {
+	s := newStore(t)
+	id := device(t, s, "a")
+	save := func(at time.Time, media uint64) {
+		t.Helper()
+		must(t, s.SaveSnapshot(model.Snapshot{DeviceID: id, TakenAt: at, Status: "ok",
+			Metrics: model.Metrics{MediaErrors: &media}}, nil, []byte("{}")))
+	}
+	save(t0, 0)
+	save(t0.AddDate(5, 0, 0), 1)
+	save(t0.Add(time.Minute), 1) // same as the sample saved before it
+	if n := count(t, s, `SELECT count(*) FROM raw_readings`); n != 2 {
+		t.Fatalf("raw rows = %d, want 2", n)
 	}
 }
 
