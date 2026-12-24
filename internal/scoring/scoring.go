@@ -1,0 +1,194 @@
+// Package scoring turns a drive's history into a health assessment with
+// deterministic rules. The weights are unvalidated heuristics. It does no I/O.
+package scoring
+
+import (
+	"fmt"
+	"time"
+
+	"optimus-sentinel/internal/model"
+)
+
+// RulesetVersion names the set of rules and weights behind an Assessment.
+const RulesetVersion = "2026.12-draft"
+
+type Status string     // "no_issues", "attention", "elevated_risk", "critical", "unknown"
+type Confidence string // "high", "medium", "low"
+
+// Reason is one rule that fired. A rule either deducts Penalty points or limits
+// the score to Cap. Value is the raw count or percentage behind it, when the rule
+// has one.
+type Reason struct {
+	RuleID, Message string
+	Penalty         int
+	Cap             *int
+	Value           uint64
+}
+
+type Input struct {
+	Device  model.Device
+	History []model.Snapshot // ascending by time
+	Now     time.Time
+}
+
+type Assessment struct {
+	Score          *int // nil when the drive cannot be assessed
+	Status         Status
+	Confidence     Confidence
+	Stale          bool
+	Reasons        []Reason
+	Wear           WearEstimate
+	RulesetVersion string
+}
+
+// WearEstimate is the estimated remaining SSD wear life. It is not filled yet.
+type WearEstimate struct {
+	Available, OverFiveYears bool
+	MinDays, MaxDays         int
+	Method, Reason           string
+}
+
+// Assess scores the latest successful snapshot of the drive.
+func Assess(in Input) Assessment {
+	// Task 5 computes Confidence and Stale from the history; until then
+	// Confidence is the most cautious value.
+	a := Assessment{Status: "unknown", Confidence: "low", RulesetVersion: RulesetVersion}
+
+	m, ok := latestOK(in.History)
+	if !ok {
+		return a
+	}
+	a.Reasons = latestReasons(m)
+	a.Score = scoreOf(a.Reasons, hasKeyMetric(in.Device.Protocol, m))
+	a.Status = statusFor(a.Score)
+	return a
+}
+
+func latestOK(h []model.Snapshot) (model.Metrics, bool) {
+	for i := len(h) - 1; i >= 0; i-- {
+		if h[i].Status == "ok" {
+			return h[i].Metrics, true
+		}
+	}
+	return model.Metrics{}, false
+}
+
+// hasKeyMetric reports whether at least one key metric of the protocol is
+// available. Other protocols have none.
+func hasKeyMetric(p model.Protocol, m model.Metrics) bool {
+	switch p {
+	case "NVMe":
+		return m.PercentageUsed != nil || m.AvailableSparePct != nil ||
+			m.MediaErrors != nil || m.CriticalWarning != nil
+	case "ATA":
+		return m.ReallocatedSectors != nil || m.PendingSectors != nil || m.OfflineUncorrectable != nil
+	}
+	return false
+}
+
+// latestReasons applies the rules that need only one snapshot, caps first.
+func latestReasons(m model.Metrics) []Reason {
+	var out []Reason
+	capAt := func(rule string, limit int, value uint64, msg string) {
+		out = append(out, Reason{RuleID: rule, Cap: &limit, Value: value,
+			Message: fmt.Sprintf("%s (skor maksimum %d)", msg, limit)})
+	}
+	penalize := func(rule string, points int, value uint64, msg string) {
+		out = append(out, Reason{RuleID: rule, Penalty: points, Value: value,
+			Message: fmt.Sprintf("%s (penalti %d)", msg, points)})
+	}
+
+	var warning uint8
+	if m.CriticalWarning != nil {
+		warning = *m.CriticalWarning
+	}
+	spare, threshold := m.AvailableSparePct, m.SpareThreshold
+	hasMargin := spare != nil && threshold != nil
+
+	if m.SmartPassed != nil && !*m.SmartPassed {
+		capAt("smart_failed", 10, 0, "Drive melaporkan status SMART gagal")
+	}
+	if warning&0x0C != 0 {
+		capAt("nvme_reliability", 15, 0,
+			fmt.Sprintf("Peringatan kritis NVMe 0x%02X: keandalan menurun atau hanya bisa dibaca", warning))
+	}
+	if m.PrefailBelowThreshold != nil && *m.PrefailBelowThreshold {
+		capAt("ata_prefail", 20, 0, "Atribut prefail ATA berada di bawah ambang vendor")
+	}
+	switch {
+	case hasMargin && *spare < *threshold:
+		capAt("spare_below_threshold", 25, uint64(*spare),
+			fmt.Sprintf("Cadangan NVMe %d%% di bawah ambang %d%%", *spare, *threshold))
+	case warning&0x01 != 0:
+		var value uint64
+		msg := fmt.Sprintf("Peringatan kritis NVMe 0x%02X: cadangan di bawah ambang", warning)
+		if spare != nil {
+			value = uint64(*spare)
+			msg += fmt.Sprintf(", tersisa %d%%", *spare)
+		}
+		capAt("spare_below_threshold", 25, value, msg)
+	}
+	if warning&0x10 != 0 {
+		capAt("nvme_backup_failed", 40, 0,
+			fmt.Sprintf("Peringatan kritis NVMe 0x%02X: cadangan daya memori volatil gagal", warning))
+	}
+
+	if p := m.PercentageUsed; p != nil {
+		points := 0
+		switch {
+		case *p >= 100:
+			points = 35
+		case *p >= 80:
+			points = (*p - 80) * 25 / 19
+		}
+		if points > 0 {
+			penalize("wear_used", points, uint64(*p), fmt.Sprintf("Keausan SSD terpakai %d%%", *p))
+		}
+	}
+	if hasMargin && *spare-*threshold <= 10 {
+		penalize("spare_low", 20, uint64(*spare),
+			fmt.Sprintf("Cadangan NVMe %d%%, dekat atau di bawah ambang %d%%", *spare, *threshold))
+	}
+
+	counter := func(rule string, points int, n *uint64, label string) {
+		if n != nil && *n > 0 {
+			penalize(rule, points, *n, fmt.Sprintf("%s: %d", label, *n))
+		}
+	}
+	counter("media_errors", 10, m.MediaErrors, "Kesalahan media")
+	counter("realloc", 10, m.ReallocatedSectors, "Sektor yang direalokasi")
+	counter("pending", 20, m.PendingSectors, "Sektor pending")
+	counter("offline_uncorrectable", 20, m.OfflineUncorrectable, "Sektor tak terkoreksi saat pemindaian offline")
+	counter("reported_uncorrect", 10, m.ReportedUncorrect, "Kesalahan tak terkoreksi yang dilaporkan")
+	return out
+}
+
+// scoreOf is 100 minus the penalties, limited by the lowest cap and never below
+// zero. Without any key metric only a cap makes a score.
+func scoreOf(reasons []Reason, hasKey bool) *int {
+	score, limit, capped := 100, 100, false
+	for _, r := range reasons {
+		score -= r.Penalty
+		if r.Cap != nil {
+			limit, capped = min(limit, *r.Cap), true
+		}
+	}
+	if !hasKey && !capped {
+		return nil
+	}
+	return model.Ptr(max(0, min(score, limit)))
+}
+
+func statusFor(score *int) Status {
+	switch {
+	case score == nil:
+		return "unknown"
+	case *score >= 85:
+		return "no_issues"
+	case *score >= 65:
+		return "attention"
+	case *score >= 40:
+		return "elevated_risk"
+	}
+	return "critical"
+}
