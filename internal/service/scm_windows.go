@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -192,13 +193,16 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ready, done := make(chan struct{}, 1), make(chan int, 1)
-	var messages bytes.Buffer // read only after program has returned
+	var messages messages
 	go func() { done <- h.program(ctx, func() { ready <- struct{}{} }, &messages) }()
 
 	stopping := false
 	for {
 		select {
 		case <-ready:
+			if msg := messages.take(); msg != "" {
+				h.report(msg)
+			}
 			if !stopping {
 				status <- svc.Status{State: svc.Running, Accepts: accepts}
 			}
@@ -212,7 +216,7 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 				cancel()
 			}
 		case code := <-done:
-			msg := strings.TrimSpace(messages.String())
+			msg := messages.take()
 			if msg == "" && !stopping {
 				msg = "pemantauan berhenti tanpa diminta"
 			}
@@ -226,4 +230,24 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 			return true, h.code
 		}
 	}
+}
+
+// messages collects what a program reports. It may be used concurrently.
+type messages struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (m *messages) Write(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.b.Write(p)
+}
+
+// take returns what was written since the last call.
+func (m *messages) take() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.b.Reset()
+	return strings.TrimSpace(m.b.String())
 }

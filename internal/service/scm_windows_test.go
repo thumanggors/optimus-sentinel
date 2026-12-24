@@ -128,3 +128,28 @@ func TestHandlerUnexpectedEnd(t *testing.T) {
 		t.Error("counts as a success")
 	}
 }
+
+// A service that runs with a problem says so now, and not when it ends.
+func TestHandlerReportsAProblemAtTheStart(t *testing.T) {
+	h := host(t, func(ctx context.Context, ready func(), report io.Writer) int {
+		fmt.Fprintln(report, "Peringatan: database rusak")
+		ready()
+		<-ctx.Done()
+		return 0
+	})
+	h.state(svc.StartPending, 0)
+	h.state(svc.Running, accepted)
+	select {
+	case got := <-h.reports:
+		if got != "Peringatan: database rusak" {
+			t.Errorf("report %q", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no report while running")
+	}
+	h.send(svc.Stop)
+	h.state(svc.StopPending, 0)
+	if code := h.code(); code != 0 || len(h.reports) != 0 {
+		t.Errorf("code %d, %d more reports", code, len(h.reports))
+	}
+}

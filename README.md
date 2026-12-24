@@ -198,7 +198,9 @@ Drive dibaca segera setelah mulai, lalu tiap interval (bawaan 15 menit), sampai 
 | `sentineld.lock` | Penanda bahwa folder sedang dipakai. Isinya kosong, dan file itu tetap ada setelah program berhenti. |
 | `sentineld.log` | Log. Setelah 5 MB diganti namanya menjadi `sentineld.log.1`, yang menimpa file lama. |
 
-Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), folder data sedang dipakai `sentineld` lain, atau database tidak bisa dibuka. Selama berhenti, tidak ada drive yang dipantau.
+Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), atau folder data sedang dipakai `sentineld` lain. Selama berhenti, tidak ada drive yang dipantau.
+
+Bila database rusak atau tidak bisa dibuka, `run` tetap memantau: drive dinilai dari pembacaan saat itu saja, hanya alert kritis yang dikirim, langsung ke webhook, dan API tidak tersedia. Tanpa webhook, alert kritis hanya tercatat di log. Masalahnya dicatat di log, dan di Event Viewer bila berjalan sebagai service. Database dicoba lagi pada setiap siklus dan dipakai begitu bisa dibuka. File yang rusak tidak pernah dihapus, dipindah, atau dibuat ulang oleh program; pindahkan sendiri bila ingin memulai database baru.
 
 Bila port sudah dipakai atau `api.token` bermasalah, drive tetap dipantau dan webhook tetap dikirim. API dicoba lagi tiap 30 detik, dan sebabnya tercatat di log.
 
@@ -222,7 +224,7 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - Drive yang tadinya melaporkan metrik kunci lalu tidak lagi melaporkan satu pun dihitung gagal dibaca.
 - Atribut prefail ATA yang gagal tetap dihitung gagal sampai satu pembacaan memuat semua atribut yang pernah gagal itu dalam keadaan sehat. Bila drive tidak pernah melaporkan barisnya lagi, alert itu tetap terbuka. Ini tidak berlaku untuk kegagalan yang hanya tercatat di database versi lama, karena ID atributnya belum disimpan.
 - Bila `smartctl` menyebut nama device yang sama lebih dari sekali, hanya yang pertama dibaca dan sebuah peringatan ditampilkan.
-- Selama database tidak bisa ditulis, alert kritis yang belum tersimpan dikirim lagi pada setiap proses. Tanpa database, tren, suhu, dan drive yang hilang tidak bisa dinilai.
+- Selama database tidak bisa ditulis, alert kritis yang belum tersimpan dikirim lagi pada setiap proses `once`. Pada `run`, alert itu dikirim lagi setelah 24 jam, bila memburuk, atau bila `run` dimulai ulang. Tanpa database, tren, suhu, dan drive yang hilang tidak bisa dinilai.
 - Drive yang hilang dari pemindaian dihitung gagal dibaca sampai alert-nya muncul (3 kali berturut-turut), lalu tetap ditampilkan sampai 7 hari sejak terakhir terlihat. Ini juga berlaku untuk drive USB yang sengaja dicabut.
 - Dua drive dengan model dan nomor seri sama dibedakan lewat WWN, atau lewat path bila WWN tidak ada. Pada kasus kedua, perubahan path dapat memulai histori baru.
 - Pada `once`, alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.

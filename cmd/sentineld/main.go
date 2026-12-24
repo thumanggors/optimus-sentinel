@@ -189,7 +189,8 @@ func runService(ctx context.Context, args []string, misuse func(string) int, std
 	case given && !filepath.IsAbs(*data): // an empty one must not mean the default
 		return misuse("--data harus berupa path absolut")
 	}
-	if err := service.Run(ctx, service.Options{DataDir: *data, Started: started}); err != nil {
+	warn := func(msg string) { fmt.Fprintf(stderr, "Peringatan: %s\n", printable(msg)) }
+	if err := service.Run(ctx, service.Options{DataDir: *data, Started: started, Report: warn}); err != nil {
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
 		return exitFailed
 	}

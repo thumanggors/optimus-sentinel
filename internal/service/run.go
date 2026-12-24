@@ -55,6 +55,9 @@ type Options struct {
 	CheckBinary func(path string) error // nil = platform.CheckAdminOnly
 
 	Started func() // called once the monitoring runs; may be nil
+	// Report, if set, receives a problem that did not keep the monitoring from starting.
+	// It is called before Started.
+	Report func(msg string)
 
 	minute      time.Duration // the unit of the configured interval
 	sendEvery   time.Duration // between two runs of the dispatcher
@@ -107,7 +110,8 @@ type settings struct {
 type service struct {
 	dir       string
 	log       *logger
-	db        *store.Store
+	db        *store.Store  // to be read by others only after opened is closed
+	opened    chan struct{} // closed once db is set
 	drives    collector.Collector
 	minute    time.Duration
 	sendEvery time.Duration
@@ -118,8 +122,8 @@ type service struct {
 }
 
 // Run monitors until ctx is cancelled, and then returns nil within 10 seconds. An
-// error means that the monitoring could not start. The API never keeps it from
-// starting and never ends it.
+// error means that the monitoring could not start. The API and the database never
+// keep it from starting and never end it.
 //
 // The path of smartctl and the port are read from the config only here. The other
 // settings change while running.
@@ -152,7 +156,7 @@ func Run(ctx context.Context, o Options) (err error) {
 		o.Log = file
 	}
 	s := &service{dir: o.DataDir, log: newLogger(o.Log), minute: o.minute, sendEvery: o.sendEvery,
-		changed: make(chan struct{}, 1)}
+		opened: make(chan struct{}), changed: make(chan struct{}, 1)}
 	defer func() {
 		if err != nil {
 			s.log.printf("service berhenti karena kesalahan: %v", err)
@@ -177,39 +181,41 @@ func Run(ctx context.Context, o Options) (err error) {
 		return fmt.Errorf("smartctl tidak bisa dipakai: %w", err)
 	}
 	s.drives = drives
-	if s.db, err = store.Open(filepath.Join(s.dir, dbName)); err != nil {
-		return fmt.Errorf("database tidak bisa dibuka: %w", err)
-	}
-	closeDB := func() {
-		if err := s.db.Close(); err != nil {
-			s.log.printf("database tidak tertutup dengan benar: %v", err)
-		}
-	}
-	devices, err := s.db.Devices()
-	if err != nil {
-		closeDB()
-		return fmt.Errorf("daftar drive tidak bisa dibaca dari database: %w", err)
-	}
-	for _, d := range devices {
-		s.log.hide(d.Serial)
-	}
 	s.use(c)
+	cycles := s.newCycles()
+	// A drive that is failing may have damaged the database, so it is monitored
+	// without one as well.
+	if err := cycles.openDB(); err != nil && o.Report != nil {
+		o.Report(fmt.Sprintf("%v. Drive tetap dipantau tanpa histori dan API, dan hanya alert kritis yang dikirim. Database dicoba lagi pada setiap siklus.", err))
+	}
 
 	s.log.printf("service mulai")
 	if o.Started != nil {
 		o.Started()
 	}
 	var work sync.WaitGroup
-	work.Go(func() { s.monitor(ctx) })
-	work.Go(func() { s.send(ctx) })
+	work.Go(func() { s.monitor(ctx, cycles) })
+	work.Go(func() {
+		if s.waitForDB(ctx) {
+			s.send(ctx)
+		}
+	})
 	// Last and on its own: whoever takes the port must not stop the monitoring.
-	work.Go(func() { s.serveAPI(ctx, o, c.Port) })
+	work.Go(func() {
+		if s.waitForDB(ctx) {
+			s.serveAPI(ctx, o, c.Port)
+		}
+	})
 	<-ctx.Done()
 
 	done := make(chan struct{})
 	go func() {
 		work.Wait()
-		closeDB()
+		if s.db != nil {
+			if err := s.db.Close(); err != nil {
+				s.log.printf("database tidak tertutup dengan benar: %v", err)
+			}
+		}
 		close(done)
 	}()
 	select {
@@ -223,6 +229,16 @@ func Run(ctx context.Context, o Options) (err error) {
 		}()
 	}
 	return nil
+}
+
+// waitForDB returns true once the database is open, or false if ctx is cancelled.
+func (s *service) waitForDB(ctx context.Context) bool {
+	select {
+	case <-s.opened:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // serveAPI keeps the API running until ctx is cancelled. While it cannot start,
@@ -356,10 +372,12 @@ func (s *service) openWebhook(c config.Config) (app.Notifier, error) {
 
 // monitor runs a cycle at once and then one per interval, counted from start to
 // start. A cycle that takes longer delays the next one.
-func (s *service) monitor(ctx context.Context) {
-	c := s.newCycles()
-	for ctx.Err() == nil {
+func (s *service) monitor(ctx context.Context, c *cycles) {
+	for first := true; ctx.Err() == nil; first = false {
 		start := time.Now()
+		if c.app.Store == nil && !first { // Run has just tried
+			c.openDB()
+		}
 		c.run(ctx)
 		for waiting := true; waiting; {
 			timer := time.NewTimer(time.Until(start.Add(s.current.Load().interval)))
@@ -394,6 +412,35 @@ func (s *service) newCycles() *cycles {
 		source.OnSkip = func(string) { c.skipped++ }
 	}
 	return c
+}
+
+// openDB opens the database, and lets the cycles, the dispatcher and the API use it.
+// A damaged one is left as it is.
+func (c *cycles) openDB() error {
+	var db *store.Store
+	err := app.Safely(func() (err error) {
+		if db, err = store.Open(filepath.Join(c.dir, dbName)); err != nil {
+			return fmt.Errorf("database tidak bisa dibuka: %w", err)
+		}
+		devices, err := db.Devices()
+		if err != nil {
+			return fmt.Errorf("daftar drive tidak bisa dibaca dari database: %w", err)
+		}
+		for _, d := range devices {
+			c.log.hide(d.Serial)
+		}
+		return nil
+	})
+	c.notes.set("database", err)
+	if err != nil {
+		if db != nil {
+			db.Close()
+		}
+		return err
+	}
+	c.db, c.app.Store = db, db
+	close(c.opened)
+	return nil
 }
 
 func (c *cycles) run(ctx context.Context) {
