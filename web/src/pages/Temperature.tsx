@@ -38,17 +38,12 @@ function Drives({ drives }: { drives: Drive[] }) {
   const [range, setRange] = useState<Range>("24h")
   const histories = useHistories(ids, range)
   const details = useDetails(ids)
-  // The details have an error only when all of them failed.
-  const detailOf = (id: string): Detail | undefined => {
-    const detail = details.data?.get(id)
-    return details.error === null ? detail : { data: detail?.data ?? null, failed: true }
-  }
   return (
     <>
       <HistoryBar ids={ids} histories={histories} onRange={setRange} />
       <div className="temperatures">
         {drives.map((d) => (
-          <DriveTemperature key={d.id} drive={d} detail={detailOf(d.id)} histories={histories} />
+          <DriveTemperature key={d.id} drive={d} detail={details.of(d.id)} histories={histories} />
         ))}
       </div>
     </>

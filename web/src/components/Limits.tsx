@@ -13,9 +13,14 @@ export function limitsOf(limits: TemperatureLimits | null): Limit[] {
   ].sort((a, b) => a.value - b.value)
 }
 
+// exceeded gives the highest limit that value is above.
+export function exceeded(value: number | null, limits: TemperatureLimits | null): Limit | undefined {
+  return value === null ? undefined : limitsOf(limits).findLast((l) => value > l.value)
+}
+
 // Heat is a temperature, marked when it is above a limit.
 export function Heat({ value, limits }: { value: number | null; limits: TemperatureLimits | null }) {
-  const above = value === null ? undefined : limitsOf(limits).findLast((l) => value > l.value)
+  const above = exceeded(value, limits)
   if (!above) return temperature(value)
   return (
     <>

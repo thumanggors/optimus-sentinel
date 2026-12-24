@@ -23,7 +23,7 @@ export function RatingForm({ id, rating, onSaved }: Props) {
     setSaving(true)
     try {
       await call("PUT", `${drivePath(id)}/rating`, { rating_tbw_bytes: parsed.bytes })
-      setText(ratingText(parsed.bytes))
+      setText((now) => (now === text ? ratingText(parsed.bytes) : now)) // unless edited meanwhile
       setSaved(`${parsed.bytes === null ? "Rating dikosongkan" : `Tersimpan: ${bytesText(parsed.bytes)}`}. Berlaku mulai penilaian berikutnya.`)
       onSaved()
     } catch (e) {

@@ -5,13 +5,17 @@ import { summary } from "../series"
 
 export type Limit = { value: number; label: string }
 
+// Bar is about the amount of one day. partial: it does not have the whole day.
+// since: the day from which on it counts, if that is an earlier one.
+export type Bar = { partial: boolean; since: string | null }
+
 type Props = {
   x: number[] // seconds, or the noon of each day for bars
   y: (number | null)[]
   from: number // seconds, what the chart covers even where nothing was read
   to: number
   format(v: number): string
-  bars?: boolean
+  bars?: Bar[] // one for each value; without them it is a line
   // The lowest one first. Values above that one are marked.
   limits?: Limit[]
   note?: ReactNode
@@ -22,7 +26,7 @@ const unknownDash = [3, 3]
 
 // Chart draws one series. Canvas is nothing to a screen reader, and the values under
 // the pointer are nothing to a keyboard, so what matters is in the summary as text.
-export function Chart({ x, y, from, to, format, bars = false, limits = [], note }: Props) {
+export function Chart({ x, y, from, to, format, bars, limits = [], note }: Props) {
   const plot = useRef<HTMLDivElement>(null)
   const levels = limits.map((l) => l.value).join()
 
@@ -47,10 +51,11 @@ export function Chart({ x, y, from, to, format, bars = false, limits = [], note 
     }
   }, [x, y, from, to, format, bars, levels])
 
-  const found = summary(x, y)!
-  const value = (v: number, time?: string) => {
+  const found = summary(y, (i) => bars?.[i]!.partial ?? false)!
+  const value = (i: number, withTime = bars !== undefined) => {
+    const v = y[i]!
     const above = limits.findLast((l) => v > l.value)
-    const more = [time, above && `di atas ${above.label}`].filter(Boolean).join(", ")
+    const more = [withTime && timeOf(x[i]!, bars?.[i]), above && `di atas ${above.label}`].filter(Boolean).join(", ")
     return (
       <>
         <span className={above && "hot"}>{format(v)}</span>
@@ -58,7 +63,6 @@ export function Chart({ x, y, from, to, format, bars = false, limits = [], note 
       </>
     )
   }
-  const latestAt = new Date(found.at * 1000)
   return (
     <div className="chart">
       <div ref={plot} className="plot" aria-hidden="true" />
@@ -72,20 +76,18 @@ export function Chart({ x, y, from, to, format, bars = false, limits = [], note 
         {bars && y.includes(null) && (
           <li>
             <Dashed dash={unknownDash} />
-            tidak bisa dihitung
+            tidak diketahui
           </li>
         )}
       </ul>
       <dl className="chart-summary">
         <div>
           <dt>Terbaru</dt>
-          <dd>
-            {value(found.latest, bars ? dateText(latestAt) : dateAndTime(latestAt))}
-          </dd>
+          <dd>{value(found.latest, true)}</dd>
         </div>
         <div>
           <dt>Terendah</dt>
-          <dd>{value(found.lowest)}</dd>
+          <dd>{found.lowest === null ? <small>belum ada hari yang lengkap</small> : value(found.lowest)}</dd>
         </div>
         <div>
           <dt>Tertinggi</dt>
@@ -97,6 +99,13 @@ export function Chart({ x, y, from, to, format, bars = false, limits = [], note 
   )
 }
 
+// timeOf is the time of a value, or the day of a bar.
+function timeOf(x: number, bar: Bar | undefined): string {
+  const at = new Date(x * 1000)
+  if (bar === undefined) return dateAndTime(at)
+  return bar.since === null ? dateText(at) : `${dateText(at)}, sejak ${bar.since}`
+}
+
 function Dashed({ dash }: { dash: number[] }) {
   return (
     <svg className="key-line" viewBox="0 0 24 4" aria-hidden="true">
@@ -105,7 +114,7 @@ function Dashed({ dash }: { dash: number[] }) {
   )
 }
 
-type Drawing = Pick<Props, "y" | "from" | "to" | "format"> & { bars: boolean; levels: number[]; rem: number }
+type Drawing = Pick<Props, "y" | "from" | "to" | "format" | "bars"> & { levels: number[]; rem: number }
 
 const steps = Array.from({ length: 16 }, (_, i) => [1, 2, 5].map((n) => n * 10 ** i)).flat()
 const day = 86_400 // seconds
@@ -126,6 +135,10 @@ function options({ y, from, to, format, bars, levels, rem }: Drawing): Omit<uPlo
     colours.addColorStop(share, line!)
     return colours
   }
+
+  // A line needs two values side by side, so one between two missing ones gets a point
+  // even where uPlot leaves the points out for want of room.
+  const alone = y.flatMap((v, i) => (v !== null && (y[i - 1] ?? null) === null && (y[i + 1] ?? null) === null ? [i] : []))
 
   const horizontal = (u: uPlot, value: number, left: number, right: number, dash: number[], width: number) => {
     const { ctx } = u
@@ -197,7 +210,7 @@ function options({ y, from, to, format, bars, levels, rem }: Drawing): Omit<uPlo
       {},
       bars
         ? { fill: line, width: 0, paths: uPlot.paths.bars!({ size: [0.7, 24], radius: [0.15, 0] }), points: { show: false } }
-        : { stroke, width: 2, points: { size: 6, fill: stroke, stroke } },
+        : { stroke, width: 2, points: { size: 6, fill: stroke, stroke, filter: (_u, _i, show) => (show ? null : alone) } },
     ],
     cursor: {
       y: false,
@@ -223,7 +236,7 @@ function timeLabel(at: Date, step: number): string {
 }
 
 // pointerValue shows the value under the pointer, with its time.
-function pointerValue(format: (v: number) => string, bars: boolean): uPlot.Plugin {
+function pointerValue(format: (v: number) => string, bars: Bar[] | undefined): uPlot.Plugin {
   const box = document.createElement("div")
   const value = document.createElement("strong")
   const time = document.createElement("span")
@@ -239,10 +252,9 @@ function pointerValue(format: (v: number) => string, bars: boolean): uPlot.Plugi
         const { idx, left = -1 } = u.cursor
         box.hidden = idx == null || left < 0
         if (box.hidden) return
-        const at = new Date(u.data[0][idx!]! * 1000)
         const v = u.data[1]![idx!]
-        value.textContent = v == null ? (bars ? "tidak bisa dihitung" : "tidak ada data") : format(v)
-        time.textContent = bars ? dateText(at) : dateAndTime(at)
+        value.textContent = v == null ? (bars ? "tidak diketahui" : "tidak ada data") : format(v)
+        time.textContent = timeOf(u.data[0][idx!]!, bars?.[idx!])
         const beside = left > u.over.clientWidth / 2 ? left - box.offsetWidth - 12 : left + 12
         box.style.transform = `translate(${Math.max(0, beside)}px, 0)`
       },

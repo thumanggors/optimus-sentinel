@@ -1,11 +1,14 @@
 export class ApiError extends Error {
   // The HTTP status, or 0 when the service could not be reached.
   status: number
+  // No answer came in time, which may concern only this request.
+  timedOut: boolean
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, timedOut = false) {
     super(message)
     this.name = "ApiError"
     this.status = status
+    this.timedOut = timedOut
   }
 }
 
@@ -31,8 +34,8 @@ export async function request(
       const response = await fetch(path, { ...init, signal })
       return { status: response.status, text: await response.text() }
     })
-  } catch {
-    throw disconnected()
+  } catch (e) {
+    throw e instanceof ApiError ? e : disconnected()
   }
 }
 
@@ -41,7 +44,7 @@ export function within<T>(limit: number, work: (signal: AbortSignal) => Promise<
   const controller = new AbortController()
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(disconnected())
+      reject(disconnected(true))
       controller.abort()
     }, limit)
     void work(controller.signal)
@@ -50,6 +53,6 @@ export function within<T>(limit: number, work: (signal: AbortSignal) => Promise<
   })
 }
 
-function disconnected(): ApiError {
-  return new ApiError(0, "Tidak terhubung ke service Optimus Sentinel.")
+function disconnected(timedOut = false): ApiError {
+  return new ApiError(0, "Tidak terhubung ke service Optimus Sentinel.", timedOut)
 }

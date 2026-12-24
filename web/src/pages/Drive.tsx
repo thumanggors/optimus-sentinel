@@ -49,7 +49,7 @@ function LastRead({ detail }: { detail: DriveDetail }) {
       <span className="dim">
         {detail.last_read_at === null ? "Belum pernah berhasil dibaca" : `Dibaca ${ago(detail.last_read_at, new Date())}`}
       </span>
-      <ReadingMarks drive={{ last_status: detail.last_status, stale: detail.assessment?.stale ?? true }} />
+      <ReadingMarks drive={{ last_status: detail.last_status, last_read_at: detail.last_read_at, stale: detail.assessment?.stale ?? true }} />
     </p>
   )
 }
@@ -187,11 +187,15 @@ const counters = counterLabels.map(([key, label]) => ({ key, label, pick: (p: Po
 // Counters have a chart each, as they mean different things and have different
 // sizes. One that did not change has nothing to draw and is told in a line.
 function Counters(read: Read) {
-  const found = counters.map((c) => ({ ...c, range: summary(...toSeries(read.points, c.pick)) }))
-  const reported = found.filter((c) => c.range !== null)
-  const changing = reported.filter((c) => c.range!.lowest !== c.range!.highest)
-  const steady = reported.filter((c) => c.range!.lowest === c.range!.highest)
-  const missing = found.filter((c) => c.range === null)
+  const found = counters.map((c) => {
+    const [x, y] = toSeries(read.points, c.pick)
+    const at = summary(y)
+    return { ...c, x, y, at, changed: at !== null && y[at.lowest!] !== y[at.highest] }
+  })
+  const reported = found.filter((c) => c.at !== null)
+  const changing = reported.filter((c) => c.changed)
+  const steady = reported.filter((c) => !c.changed)
+  const missing = found.filter((c) => c.at === null)
   return (
     <>
       {changing.map((c) => (
@@ -207,7 +211,10 @@ function Counters(read: Read) {
             <dl hidden={steady.length === 0}>
               {steady.map((c) => (
                 <Row key={c.key} label={c.label}>
-                  {count(c.range!.latest)} <small>tidak berubah sampai {dateAndTime(new Date(c.range!.at * 1000))}</small>
+                  {count(c.y[c.at!.latest]!)}{" "}
+                  <small>
+                    {c.at!.count === 1 ? "satu pembacaan," : "tidak berubah sampai"} {dateAndTime(new Date(c.x[c.at!.latest]! * 1000))}
+                  </small>
                 </Row>
               ))}
             </dl>

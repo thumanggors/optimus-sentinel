@@ -209,13 +209,65 @@ test("without a successful reading no metric is said to be unreported", async ()
   expect(figure("Suhu")).toContain("Belum ada pembacaan dalam rentang ini.")
 })
 
-test("written data per day, with days that are not known", async () => {
-  const all = points(5 * 24 * 4, (i) => ({ bytes_written: i * 1e9 }))
-  await open(one({}, { histories: { a: all.filter((_, i) => i < 200 || i > 300) } }))
-  expect(figure("Data tertulis per hari")).toMatch(/tidak bisa dihitung.*Terbaru\d+ GB 24 Des.*Hari pertama dan hari terakhir/)
+test("written data covers the whole range, and says what a day includes", async () => {
+  // Read from 08.00 to 14.00 on each of the last 4 days.
+  const daily = points(4 * 24 * 4, (i) => ({ bytes_written: i * 1e9 })).filter((p) => {
+    const at = new Date(p.taken_at)
+    return at.getHours() >= 8 && at.getHours() < 14
+  })
+  await open(one({}, { histories: { a: daily } }))
+  const written = figure("Data tertulis per hari")
+  expect(written).toContain("tidak diketahui")
+  expect(written).toMatch(/Terbaru96 GB 24 Des, sejak 23 Des/)
+  expect(written).toMatch(/Terendah96 GB 22 Des, sejak 21 DesTertinggi/)
+  expect(written).toContain("Tulisan selama PC mati atau service berhenti dihitung pada hari pembacaan berikutnya.")
+  const chart = drawn.find((d) => d.data[0].length === 8)! // 17 to 24 December
+  expect(chart.data[1]).toEqual([null, null, null, null, 23e9, 96e9, 96e9, 96e9])
+  expect(chart.options.scales!.x!.range).toEqual([new Date(2026, 11, 17).getTime() / 1000, new Date(2026, 11, 25).getTime() / 1000])
+})
+
+test("written data without a whole day has no lowest one, and without a gap no note about it", async () => {
+  await open(one({}, { histories: { a: points(24 * 4, (i) => ({ bytes_written: i * 1e9 })) } }))
+  const written = figure("Data tertulis per hari")
+  expect(written).toContain("Terendahbelum ada hari yang lengkap")
+  expect(written).not.toContain("Tulisan selama PC mati")
   cleanup()
-  await open(one({}, { histories: { a: all.slice(0, 1) } }))
-  expect(figure("Data tertulis per hari")).toContain("Jumlah per hari tidak bisa dihitung")
+  await open(one({}, { histories: { a: points(1, () => ({ bytes_written: 5 })) } }))
+  expect(figure("Data tertulis per hari")).toContain("Jumlah per hari belum bisa dihitung")
+})
+
+test("a counter read once is not said to be unchanged", async () => {
+  await open(one({}, { histories: { a: points(1, () => ({ crc_errors: 7 })) } }))
+  expect(figure("Counter error")).toMatch(/Kesalahan CRC7 satu pembacaan, 24 Des, 14\.05/)
+  expect(figure("Counter error")).not.toContain("tidak berubah")
+})
+
+test("a drive that is not read any more, or at an unknown time", async () => {
+  const read = async (minutes: number) => {
+    await open({ ...one({}), drives: [drive({ id: "a", last_read_at: at(minutes * minute) })] })
+    const head = document.querySelector(".page-head")!.textContent
+    cleanup()
+    return head
+  }
+  expect(await read(46)).toContain("Tidak terbaca lagi")
+  expect(await read(44)).not.toContain("Tidak terbaca lagi")
+  expect(await read(-6)).toContain("Waktu tidak diketahui")
+})
+
+test("what is typed while saving stays", async () => {
+  const fetch = await open(one({}))
+  const usual = fetch.getMockImplementation()!
+  let release = () => {}
+  fetch.mockImplementation(async (path) => {
+    if (path.endsWith("/rating")) await new Promise<void>((done) => (release = done))
+    return usual(path)
+  })
+  await enter("300")
+  fireEvent.change(field(), { target: { value: "3001" } })
+  release()
+  await pass(0)
+  expect(field().value).toBe("3001")
+  screen.getByText(/^Tersimpan: 300 TB/)
 })
 
 test("another range never shows the points of the one before", async () => {
@@ -263,6 +315,7 @@ test("charts are read again after 5 minutes, on demand, and each minute only aft
   await pass(minute)
   expect(historyCalls(fetch)).toHaveLength(5)
   expect(screen.queryByText(/gangguan/)).toBeNull()
+  expect(screen.queryByText(/gagal diperbarui/)).toBeNull()
 })
 
 test("a hidden tab does not read, and coming back reads only what is due", async () => {

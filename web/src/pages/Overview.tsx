@@ -1,7 +1,8 @@
 import type { ReactNode } from "react"
 import type { Alert, Drive, ErrorCounters, TemperatureLimits } from "../api"
-import { DriveCard, isHot, limitName } from "../components/DriveCard"
+import { DriveCard } from "../components/DriveCard"
 import { Gauge } from "../components/Gauge"
+import { exceeded, limitsOf } from "../components/Limits"
 import { Section } from "../components/Section"
 import { StateView } from "../components/StateView"
 import { DetailsMark, ReadingMarks, StatusIcon, StatusLabel } from "../components/Status"
@@ -76,10 +77,9 @@ function AlertPill({ open, seen }: { open: Poll<AlertList>; seen: Poll<AlertList
 function Drives({ drives, noticeOf }: { drives: Drive[]; noticeOf: Date | null }) {
   // The list has neither temperature limits nor counters.
   const details = useDetails(drives.map((d) => d.id))
-  const detailOf = (d: Drive) => details.data?.get(d.id)
-  const limitsOf = (d: Drive) => detailOf(d)?.data?.temperature_limits ?? null
-  const metricsOf = (d: Drive) => detailOf(d)?.data?.metrics ?? null
-  const mark = (d: Drive) => <DetailsMark detail={detailOf(d)} />
+  const limits = (d: Drive) => details.of(d.id)?.data?.temperature_limits ?? null
+  const metricsOf = (d: Drive) => details.of(d.id)?.data?.metrics ?? null
+  const mark = (d: Drive) => <DetailsMark detail={details.of(d.id)} />
   const now = new Date()
   return (
     <>
@@ -88,13 +88,13 @@ function Drives({ drives, noticeOf }: { drives: Drive[]; noticeOf: Date | null }
         <Section title="Drive" className="drives">
           <ul>
             {drives.map((d) => (
-              <DriveCard key={d.id} drive={d} limits={limitsOf(d)} now={now} mark={mark(d)} />
+              <DriveCard key={d.id} drive={d} limits={limits(d)} now={now} mark={mark(d)} />
             ))}
           </ul>
         </Section>
       </div>
       <div className="panels">
-        <Panel title="Suhu" drives={drives} mark={mark} value={(d) => temperatureOf(d, limitsOf(d))} />
+        <Panel title="Suhu" drives={drives} mark={mark} value={(d) => temperatureOf(d, limits(d))} />
         <StateView
           poll={details}
           loading="Memuat rincian drive."
@@ -165,8 +165,9 @@ function Panel({ title, drives, mark, value }: PanelProps) {
 function temperatureOf(d: Drive, limits: TemperatureLimits | null): Value {
   const text = temperature(d.temperature_c)
   if (d.temperature_c === null || limits === null) return { text }
-  const hot = isHot(d.temperature_c, limits)
-  return { text, hot, note: `${hot ? "di atas " : ""}${limitName(limits)} ${temperature(limits.warn_c)}` }
+  const above = exceeded(d.temperature_c, limits)
+  const { value, label } = above ?? limitsOf(limits)[0]!
+  return { text, hot: above !== undefined, note: `${above ? "di atas " : ""}${label} ${temperature(value)}` }
 }
 
 // errorsOf shows the most telling counter that is not 0. The counters mean different

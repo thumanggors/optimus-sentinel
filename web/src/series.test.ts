@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest"
 import type { Point, ReadStatus } from "./api"
-import { summary, toSeries, writtenPerDay } from "./series"
+import { days, summary, toSeries, writtenPerDay } from "./series"
 import { point } from "./testdata"
 
 const minute = 60_000
@@ -49,9 +49,11 @@ test("a reading that did not succeed is no value, and no 0", () => {
 })
 
 test("the summary has the newest value with its time, not that of a later failure", () => {
-  expect(summary([10, 20, 30, 40], [5, 9, 2, null])).toEqual({ latest: 2, at: 30, lowest: 2, highest: 9 })
-  expect(summary([10, 20], [null, null])).toBeNull()
-  expect(summary([], [])).toBeNull()
+  expect(summary([5, 9, 2, null])).toEqual({ count: 3, latest: 2, lowest: 2, highest: 1 })
+  expect(summary([5, 9, 2, null], (i) => i === 2)).toEqual({ count: 3, latest: 2, lowest: 0, highest: 1 })
+  expect(summary([5], () => true)).toEqual({ count: 1, latest: 0, lowest: null, highest: 0 })
+  expect(summary([null, null])).toBeNull()
+  expect(summary([])).toBeNull()
 })
 
 // counters makes points of "day hour:minute" in local time, and their counter.
@@ -89,15 +91,46 @@ test("a counter that falls gives null for its day, not less than 0", () => {
   ])
 })
 
-test("what was written in a gap over midnight belongs to neither day", () => {
+const since = (rows: Row[]) => writtenPerDay(counters(rows)).map(({ day, bytes, sinceDay }) => [day.slice(-2), bytes, sinceDay?.slice(-2) ?? null])
+
+test("what was written in a gap over midnight counts for the day of the next reading, which says since when", () => {
   const evening: Row[] = [["20 20:00", 0], ["20 20:15", 10], ["20 20:30", 20]]
-  expect(perDay([...evening, ["21 07:00", 25], ["21 07:15", 30], ["21 07:30", 40]])).toEqual([
-    ["2026-12-20", null],
-    ["2026-12-21", null],
+  expect(since([...evening, ["21 07:00", 25], ["21 07:15", 30], ["21 23:55", 40], ["22 00:10", 41]])).toEqual([
+    ["20", 20, null],
+    ["21", 20, "20"],
+    ["22", 1, null],
   ])
-  expect(perDay([...evening, ["21 07:00", 20], ["21 07:15", 30], ["21 07:30", 40]])).toEqual([
-    ["2026-12-20", 20],
-    ["2026-12-21", 20],
+  // Days in between have no reading, which is not 0.
+  expect(since([...evening, ["23 07:00", 25], ["23 07:15", 30]])).toEqual([
+    ["20", 20, null],
+    ["21", null, null],
+    ["22", null, null],
+    ["23", 10, "20"],
+  ])
+})
+
+test("a computer that is off every night has an amount for each day but the first", () => {
+  const rows = [20, 21, 22, 23].flatMap((d): Row[] => [[`${d} 08:00`, d * 10], [`${d} 08:15`, d * 10 + 1], [`${d} 08:30`, d * 10 + 4]])
+  expect(since(rows)).toEqual([
+    ["20", 4, null],
+    ["21", 10, "20"],
+    ["22", 10, "21"],
+    ["23", 10, "22"],
+  ])
+})
+
+test("a drive that sleeps in between has a gap as well", () => {
+  const asleep = ["20 22:15", "20 22:45", "20 23:15", "20 23:45", "21 00:15", "21 00:45"].map((t): Row => [t, null, "standby"])
+  expect(since([["20 21:45", 1], ...asleep, ["21 01:15", 9]])).toEqual([
+    ["20", null, null],
+    ["21", 8, "20"],
+  ])
+})
+
+test("a counter that fell over a gap gives null, and no day before", () => {
+  expect(since([["20 20:00", 5], ["20 20:15", 10], ["21 07:00", 3], ["21 07:15", 9]])).toEqual([
+    ["20", 5, null],
+    ["21", null, null],
   ])
 })
 
@@ -118,12 +151,19 @@ test("days without a successful reading are there, and are not 0", () => {
   ])
 })
 
-test("readings of every 6 hours can be told apart by day, those of every day cannot", () => {
-  expect(perDay([["20 03:00", 0], ["20 09:00", 1], ["20 15:00", 2], ["20 21:00", 3], ["21 03:01", 4], ["21 09:00", 5]])).toEqual([
-    ["2026-12-20", 3],
-    ["2026-12-21", 2],
+test("readings far apart by themselves have no gap", () => {
+  expect(since([["20 10:00", 0], ["21 10:00", 5], ["22 10:00", 9]])).toEqual([
+    ["20", null, null],
+    ["21", 5, null],
+    ["22", 4, null],
   ])
-  expect(perDay([["20 10:00", 0], ["21 10:00", 5], ["22 10:00", 9]]).map(([, bytes]) => bytes)).toEqual([null, null, null])
+})
+
+test("2000 points of 1000 days have an amount for every day but the first", () => {
+  const points = every(12 * hour, 2000).map((t, i) => point({ taken_at: new Date(t).toISOString(), bytes_written: i * 10 }))
+  const out = writtenPerDay(points)
+  expect(out.length).toBeGreaterThanOrEqual(1000)
+  expect(out.slice(1, -1).every((d) => d.bytes === 20 && d.sinceDay === null)).toBe(true)
 })
 
 test("days are those of the calendar, also when the clocks change and a month ends", () => {
@@ -131,8 +171,13 @@ test("days are those of the calendar, also when the clocks change and a month en
   const rows: Row[] = [["31 23:45", 0], ["31 23:59", 1]]
   const points = [...counters(rows, "2026-10"), ...counters([["01 00:14", 3], ["01 23:45", 10], ["01 23:59", 11], ["02 00:14", 20]], "2026-11")]
   expect(writtenPerDay(points)).toEqual([
-    { day: "2026-10-31", bytes: 1 },
-    { day: "2026-11-01", bytes: 10 },
-    { day: "2026-11-02", bytes: 9 },
+    { day: "2026-10-31", bytes: 1, sinceDay: null },
+    { day: "2026-11-01", bytes: 10, sinceDay: null },
+    { day: "2026-11-02", bytes: 9, sinceDay: null },
   ])
+})
+
+test("days lists every day once", () => {
+  process.env.TZ = "America/New_York"
+  expect(days(new Date(2026, 9, 31, 23, 59), new Date(2026, 10, 3, 0, 1))).toEqual(["2026-10-31", "2026-11-01", "2026-11-02", "2026-11-03"])
 })

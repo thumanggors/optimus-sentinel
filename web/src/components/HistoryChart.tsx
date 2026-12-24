@@ -1,8 +1,8 @@
 import { useMemo } from "react"
 import type { Point } from "../api"
-import { bytes } from "../format"
-import { type Range, toSeries, writtenPerDay } from "../series"
-import { Chart, type Limit } from "./Chart"
+import { bytes, dateText } from "../format"
+import { dayOf, days, type Range, toSeries, writtenPerDay } from "../series"
+import { type Bar, Chart, type Limit } from "./Chart"
 
 const hour = 3600 // seconds
 const lengths: Record<Range, number> = { "24h": 24 * hour, "7d": 7 * 24 * hour, "30d": 30 * 24 * hour, all: 0 }
@@ -16,14 +16,19 @@ type Props = Read & {
   limits?: Limit[]
 }
 
+// covered gives the seconds that a chart is about.
+function covered(range: Range, at: Date, first: number, last: number): [from: number, to: number] {
+  const to = Math.max(at.getTime() / 1000, last)
+  return [range === "all" ? Math.min(first, to - hour) : to - lengths[range], to]
+}
+
 // HistoryChart shows one metric over the whole range, so that a drive which has not
 // been read lately has an empty end instead of a line up to the edge.
 export function HistoryChart({ points, range, at, name, pick, format, limits }: Props) {
   const [x, y] = useMemo(() => toSeries(points, pick), [points, pick])
   const missing = whyMissing(points, pick, name)
   if (missing) return <p className="dim">{missing}</p>
-  const to = Math.max(at.getTime() / 1000, x.at(-1)!)
-  const from = range === "all" ? Math.min(x[0]!, to - hour) : to - lengths[range]
+  const [from, to] = covered(range, at, x[0]!, x.at(-1)!)
   return (
     <Chart
       x={x}
@@ -39,28 +44,50 @@ export function HistoryChart({ points, range, at, name, pick, format, limits }: 
 
 const written = (p: Point) => p.bytes_written
 
-export function WrittenChart({ points }: Read) {
-  const days = useMemo(() => writtenPerDay(points), [points])
-  const [x, y] = useMemo(() => {
-    const noons = days.map(({ day }) => new Date(`${day}T12:00:00`).getTime() / 1000)
-    return [noons, days.map((d) => d.bytes)] as const
-  }, [days])
+const noon = (day: string) => new Date(`${day}T12:00:00`)
+const seconds = (t: string) => Date.parse(t) / 1000
+
+export function WrittenChart({ points, range, at }: Read) {
   const missing = whyMissing(points, written, "Data tertulis")
-  if (missing) return <p className="dim">{missing}</p>
+  const drawn = useMemo(() => (missing ? null : writtenBars(points, range, at)), [missing, points, range, at])
+  if (drawn === null) return <p className="dim">{missing}</p>
+  const { x, y, bars } = drawn
   if (y.every((v) => v === null)) {
-    return <p className="dim">Jumlah per hari tidak bisa dihitung, karena pembacaan yang berurutan dalam rentang ini terlalu sedikit atau terlalu berjauhan.</p>
+    return <p className="dim">Jumlah per hari belum bisa dihitung. Perlu sedikitnya dua pembacaan yang berhasil, dengan counter yang tidak turun.</p>
   }
   return (
     <Chart
-      bars
+      bars={bars}
       x={x}
-      y={y as (number | null)[]}
+      y={y}
       from={x[0]! - 12 * hour}
       to={x.at(-1)! + 12 * hour}
       format={bytes}
-      note="Hari pertama dan hari terakhir hanya dihitung sebagian."
+      note={
+        <>
+          Hari pembacaan pertama dan terakhir hanya dihitung sebagian, jadi tidak ikut dalam nilai terendah.
+          {bars.some((b) => b.since !== null) && " Tulisan selama PC mati atau service berhenti dihitung pada hari pembacaan berikutnya."}
+        </>
+      }
     />
   )
+}
+
+// writtenBars has a bar for every day of the range, also where nothing was read.
+function writtenBars(points: Point[], range: Range, at: Date): { x: number[]; y: (number | null)[]; bars: Bar[] } {
+  const [from, to] = covered(range, at, seconds(points[0]!.taken_at), seconds(points.at(-1)!.taken_at))
+  const all = days(new Date(from * 1000), new Date(to * 1000))
+  const known = new Map(writtenPerDay(points).map((d) => [d.day, d]))
+  const read = points.filter((p) => p.status === "ok" && written(p) !== null)
+  const ends = [read[0]!, read.at(-1)!].map((p) => dayOf(new Date(p.taken_at)))
+  return {
+    x: all.map((day) => noon(day).getTime() / 1000),
+    y: all.map((day) => known.get(day)?.bytes ?? null),
+    bars: all.map((day) => {
+      const since = known.get(day)?.sinceDay ?? null
+      return { partial: ends.includes(day), since: since && dateText(noon(since)) }
+    }),
+  }
 }
 
 // whyMissing returns null if there is a value to draw.

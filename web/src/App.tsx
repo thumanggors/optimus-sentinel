@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import type { Drive, Settings, Status } from "./api"
 import { Loading } from "./components/StateView"
 import { Sidebar } from "./components/Sidebar"
+import { Interval } from "./components/Status"
 import { DrivePage } from "./pages/Drive"
 import { Overview } from "./pages/Overview"
 import { Temperature } from "./pages/Temperature"
@@ -49,6 +50,7 @@ function Dashboard({ route }: { route: Route }) {
   const settings = usePoll<Settings>("/api/settings", pollEvery)
   const status = usePoll<Status>("/api/status", pollEvery)
 
+  const interval = settings.data?.interval_minutes ?? null
   const reload = () => [drives, settings, status].forEach((poll) => poll.reload())
 
   // A new page starts at its top, also for the keyboard and for screen readers.
@@ -67,10 +69,10 @@ function Dashboard({ route }: { route: Route }) {
         page={route.page}
         version={status.data?.version ?? null}
         drives={drives.data?.drives ?? null}
-        intervalMinutes={settings.data?.interval_minutes ?? null}
+        intervalMinutes={interval}
       />
       <main ref={main} tabIndex={-1}>
-        {page()}
+        <Interval value={interval}>{page()}</Interval>
       </main>
     </div>
   )
@@ -78,11 +80,11 @@ function Dashboard({ route }: { route: Route }) {
   function page() {
     switch (route.page) {
       case "overview":
-        return <Overview drives={{ ...drives, reload }} intervalMinutes={settings.data?.interval_minutes ?? null} />
+        return <Overview drives={{ ...drives, reload }} intervalMinutes={interval} />
       case "drive":
         return <DrivePage key={route.id} id={route.id} />
       case "temperature":
-        return <Temperature drives={{ ...drives, reload }} intervalMinutes={settings.data?.interval_minutes ?? null} />
+        return <Temperature drives={{ ...drives, reload }} intervalMinutes={interval} />
       case "alerts":
         return <Placeholder title="Riwayat alert" />
       case "settings":

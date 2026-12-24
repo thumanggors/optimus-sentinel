@@ -31,56 +31,66 @@ export function toSeries(points: Point[], pick: (p: Point) => number | null): [n
   return [x, y]
 }
 
-export type Summary = { latest: number; at: number; lowest: number; highest: number } // at: the x of latest
+// Summary tells where in the series the values are.
+export type Summary = { count: number; latest: number; lowest: number | null; highest: number }
 
-// summary returns null if there is no value at all.
-export function summary(x: number[], y: (number | null)[]): Summary | null {
+// summary returns null if there is no value at all. A value that is partial may be
+// lower than the true one, so it is never the lowest.
+export function summary(y: (number | null)[], partial = (_i: number) => false): Summary | null {
   let found: Summary | null = null
   y.forEach((v, i) => {
     if (v === null) return
-    found = { latest: v, at: x[i]!, lowest: Math.min(v, found?.lowest ?? v), highest: Math.max(v, found?.highest ?? v) }
+    const { count, lowest, highest } = found ?? { count: 0, lowest: null, highest: i }
+    found = {
+      count: count + 1,
+      latest: i,
+      lowest: !partial(i) && (lowest === null || v < y[lowest]!) ? i : lowest,
+      highest: v > y[highest]! ? i : highest,
+    }
   })
   return found
 }
 
 const pad = (n: number) => String(n).padStart(2, "0")
-const dayOf = (t: Date) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`
+export const dayOf = (t: Date) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`
 
-// Between two readings further apart than this, writes are not assigned to a day.
-// It lets readings of every 6 hours pass, even if one is a bit late.
-const longestOverMidnight = 6.5 * hour
+// days lists the days of the local calendar from the one of from to the one of to.
+export function days(from: Date, to: Date): string[] {
+  const out: string[] = []
+  const last = dayOf(to)
+  const t = new Date(from)
+  t.setHours(12, 0, 0, 0) // every day has a noon, whatever its clocks do
+  for (; dayOf(t) <= last; t.setDate(t.getDate() + 1)) out.push(dayOf(t))
+  return out
+}
+
+// sinceDay is the day of the reading before, if the amount includes what was written
+// in a gap over midnight.
+export type Written = { day: string; bytes: number | null; sinceDay: string | null }
 
 // writtenPerDay gives the bytes written on each day of the local calendar, from the
-// first point to the last one. What the counter rose by over midnight counts for the
-// later day, so a day is what was written since the last reading of the day before.
-// null means that the amount is not known: there was no reading to compare with, the
-// counter fell, or it rose in a gap over midnight, which may belong to either day.
-export function writtenPerDay(points: Point[]): { day: string; bytes: number | null }[] {
+// first point to the last one. What the counter rose by between two readings counts
+// for the day of the later one. null means that the amount is not known: there was no
+// reading, none to compare with, or the counter fell.
+export function writtenPerDay(points: Point[]): Written[] {
   if (points.length === 0) return []
-  const days = new Map<string, number | null>()
-  const unknown = new Set<string>()
-
-  const read = points.filter((p) => p.status === "ok" && p.bytes_written !== null)
-  const times = read.map((p) => new Date(p.taken_at))
-  const longest = Math.min(longestStep(times.map(Number)), longestOverMidnight)
-  for (let i = 1; i < read.length; i++) {
-    const [from, to] = [dayOf(times[i - 1]!), dayOf(times[i]!)]
-    const bytes = read[i]!.bytes_written! - read[i - 1]!.bytes_written!
-    const gap = from !== to && Number(times[i]) - Number(times[i - 1]) > longest
-    if (bytes < 0 || (gap && bytes > 0)) {
-      unknown.add(to)
-      if (gap) unknown.add(from)
+  const longest = longestStep(points.map((p) => Date.parse(p.taken_at)))
+  const found = new Map<string, Omit<Written, "day">>()
+  let before: { at: Date; total: number } | null = null
+  for (const p of points) {
+    if (p.status !== "ok" || p.bytes_written === null) continue
+    const now = { at: new Date(p.taken_at), total: p.bytes_written }
+    if (before !== null) {
+      const [from, to] = [dayOf(before.at), dayOf(now.at)]
+      const gap = from !== to && now.at.getTime() - before.at.getTime() > longest
+      const { bytes, sinceDay } = found.get(to) ?? { bytes: 0, sinceDay: gap ? from : null }
+      const more = now.total - before.total
+      found.set(to, bytes === null || more < 0 ? { bytes: null, sinceDay: null } : { bytes: bytes + more, sinceDay })
     }
-    days.set(to, (days.get(to) ?? 0) + bytes)
+    before = now
   }
-
-  const out: { day: string; bytes: number | null }[] = []
-  const last = dayOf(new Date(points.at(-1)!.taken_at))
-  const t = new Date(points[0]!.taken_at)
-  t.setHours(12, 0, 0, 0) // every day has a noon, whatever its clocks do
-  for (; dayOf(t) <= last; t.setDate(t.getDate() + 1)) {
-    const day = dayOf(t)
-    out.push({ day, bytes: unknown.has(day) ? null : (days.get(day) ?? null) })
-  }
-  return out
+  return days(new Date(points[0]!.taken_at), new Date(points.at(-1)!.taken_at)).map((day) => ({
+    day,
+    ...(found.get(day) ?? { bytes: null, sinceDay: null }),
+  }))
 }

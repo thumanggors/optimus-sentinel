@@ -1,7 +1,8 @@
 import type { ReactNode } from "react"
 import type { Drive, TemperatureLimits } from "../api"
-import { ago, count, kindText, modelText, temperature } from "../format"
+import { ago, count, kindText, modelText } from "../format"
 import { driveHref } from "../route"
+import { Heat } from "./Limits"
 import { ReadingMarks, StatusLabel } from "./Status"
 
 type Props = {
@@ -33,7 +34,7 @@ export function DriveCard({ drive, limits, now, mark }: Props) {
         <div>
           <dt>Suhu</dt>
           <dd className={drive.temperature_c === null ? "na" : undefined}>
-            <Temperature value={drive.temperature_c} limits={limits} />
+            <Heat value={drive.temperature_c} limits={limits} />
           </dd>
         </div>
         <div>
@@ -42,22 +43,5 @@ export function DriveCard({ drive, limits, now, mark }: Props) {
         </div>
       </dl>
     </li>
-  )
-}
-
-export function isHot(value: number | null, limits: TemperatureLimits | null): boolean {
-  return value !== null && limits !== null && value > limits.warn_c
-}
-
-export function limitName(limits: TemperatureLimits): string {
-  return limits.default ? "ambang bawaan" : "ambang"
-}
-
-function Temperature({ value, limits }: { value: number | null; limits: TemperatureLimits | null }) {
-  if (limits === null || !isHot(value, limits)) return temperature(value)
-  return (
-    <>
-      <span className="hot">{temperature(value)}</span> <small>di atas {limitName(limits)}</small>
-    </>
   )
 }

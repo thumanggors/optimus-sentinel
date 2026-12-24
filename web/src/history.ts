@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { type ApiError, call, type Point } from "./api"
+import { ApiError, call, type Point } from "./api"
 import { isUsableTime } from "./format"
 import { type Poll, pollEvery } from "./poll"
 import { drivePath } from "./route"
@@ -58,8 +58,9 @@ export function useHistories(ids: string[], range: Range): Histories {
           const at = new Date()
           answer = { data: points.filter((p) => isUsableTime(p.taken_at, at)), error: null, at }
         } catch (e) {
-          const error = e as ApiError
-          if (error.status === 0 || error.status === 401) lost = error
+          let error = e as ApiError
+          if (error.timedOut) error = new ApiError(0, "Riwayat belum selesai dibaca dalam batas waktu.", true)
+          else if (error.status === 0 || error.status === 401) lost = error
           answer = { ...(answers.get(id) ?? nothing), error }
         }
         if (mine !== latest) return // a newer read or the end of this effect

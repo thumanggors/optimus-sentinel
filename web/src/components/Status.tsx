@@ -1,6 +1,6 @@
-import type { ReactNode } from "react"
+import { createContext, type ReactNode, useContext } from "react"
 import type { Drive, DriveStatus } from "../api"
-import { statusText } from "../format"
+import { isUsableTime, statusText } from "../format"
 
 // Each status has a shape of its own, so that it can be told without colours.
 const shapes: Record<DriveStatus, ReactNode> = {
@@ -33,8 +33,17 @@ export function StatusLabel({ status }: { status: DriveStatus }) {
   )
 }
 
+// Interval is the number of minutes between two readings, or null if it is not known.
+export const Interval = createContext<number | null>(null)
+
 // ReadingMarks says what keeps the values of a drive from being its current ones.
-export function ReadingMarks({ drive }: { drive: Pick<Drive, "last_status" | "stale"> }) {
+export function ReadingMarks({ drive }: { drive: Pick<Drive, "last_status" | "last_read_at" | "stale"> }) {
+  const interval = useContext(Interval)
+  const now = new Date()
+  const at = drive.last_read_at
+  // A drive that is unplugged is not read any more, so its last status stays ok.
+  const late =
+    drive.last_status === "ok" && !drive.stale && at !== null && interval !== null && now.getTime() - Date.parse(at) > 3 * interval * 60_000
   return (
     <>
       {drive.last_status === "failed" && (
@@ -47,6 +56,8 @@ export function ReadingMarks({ drive }: { drive: Pick<Drive, "last_status" | "st
       )}
       {drive.last_status === "standby" && <span className="tag">Sedang standby</span>}
       {drive.stale && <span className="tag">Data usang</span>}
+      {late && <span className="tag">Tidak terbaca lagi</span>}
+      {at !== null && !isUsableTime(at, now) && <span className="tag">Waktu tidak diketahui</span>}
     </>
   )
 }

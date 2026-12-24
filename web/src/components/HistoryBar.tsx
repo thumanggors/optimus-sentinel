@@ -10,7 +10,9 @@ type Props = { ids: string[]; histories: Histories; onRange(range: Range): void 
 // HistoryBar is about all charts below it.
 export function HistoryBar({ ids, histories, onRange }: Props) {
   const [asked, setAsked] = useState(false)
-  const [answer, setAnswer] = useState("") // to the button; automatic updates are not told
+  // To the button: the time of success, or that some failed, which is told until an
+  // automatic retry succeeds.
+  const [answer, setAnswer] = useState<Date | "failed" | null>(null)
   const { range, busy } = histories
   const all = ids.map(histories.of)
   const failed = all.filter((h) => h.error !== null).length
@@ -19,8 +21,12 @@ export function HistoryBar({ ids, histories, onRange }: Props) {
   useEffect(() => {
     if (!asked || busy) return
     setAsked(false)
-    setAnswer(failed > 0 ? `${count(failed)} riwayat gagal diperbarui.` : `Selesai diperbarui pukul ${clockWithSeconds(new Date())}.`)
+    setAnswer(failed > 0 ? "failed" : new Date())
   }, [asked, busy, failed])
+  useEffect(() => {
+    if (failed === 0) setAnswer((old) => (old === "failed" ? null : old))
+  }, [failed])
+  const told = answer === "failed" ? failed > 0 && `${count(failed)} riwayat gagal diperbarui.` : answer && `Selesai diperbarui pukul ${clockWithSeconds(answer)}.`
   return (
     <div className="history-bar">
       <div className="ranges" role="group" aria-label="Rentang waktu">
@@ -30,7 +36,7 @@ export function HistoryBar({ ids, histories, onRange }: Props) {
             type="button"
             aria-pressed={r === range}
             onClick={() => {
-              setAnswer("")
+              setAnswer(null)
               onRange(r)
             }}
           >
@@ -51,7 +57,7 @@ export function HistoryBar({ ids, histories, onRange }: Props) {
       </button>
       <div className="dim">
         {oldest && <p>Grafik dari {clock(oldest, new Date())}, diperbarui tiap 5 menit.</p>}
-        <p role="status">{asked ? "Memperbarui grafik." : answer}</p>
+        <p role="status">{asked ? "Memperbarui grafik." : told}</p>
       </div>
     </div>
   )

@@ -593,6 +593,7 @@ dt {
 
 .panel dd small {
   display: block;
+  text-wrap: balance;
 }
 
 /* Drive */

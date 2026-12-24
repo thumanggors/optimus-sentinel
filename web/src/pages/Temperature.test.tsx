@@ -98,6 +98,24 @@ test("a lost connection asks for one history only, and keeps old charts with a n
   }
 })
 
+test("a history that takes too long does not keep the others from being read", async () => {
+  const fetch = api(sample())
+  const usual = fetch.getMockImplementation()!
+  fetch.mockImplementation(async (path) => (path.startsWith("/api/drives/a/h") ? new Promise<Response>(() => {}) : usual(path)))
+  render(<App />)
+  for (const _ of [1, 2, 3]) await pass(0)
+  expect(text("Model b")).toContain("Memuat riwayat")
+  await pass(60_000)
+  await pass(0)
+  expect(text("Model a")).toContain("Riwayat belum selesai dibaca dalam batas waktu.")
+  expect(text("Model b")).toContain("Terbaru")
+})
+
+test("a drive that is not read any more", async () => {
+  await open({ drives: [drive({ id: "a", last_read_at: new Date(Date.now() - 46 * minute).toISOString() })] })
+  expect(text("Model a")).toContain("Tidak terbaca lagi")
+})
+
 test("limits that cannot be read are not missing in silence", async () => {
   const fetch = api(sample())
   const usual = fetch.getMockImplementation()!

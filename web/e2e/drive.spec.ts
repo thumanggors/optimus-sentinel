@@ -66,11 +66,10 @@ for (const width of widths) {
 // line describes the drawn line of a chart: the runs of columns of the plot without
 // a pixel in one of its colours, as shares of the width of the plot.
 const gaps = (page: Page, title: string) =>
-  chart(page, title).evaluate((panel) => {
-    const canvas = panel.querySelector("canvas")!
+  chart(page, title).locator("canvas").evaluate((canvas: HTMLCanvasElement) => {
     const ratio = canvas.width / canvas.clientWidth
     const outer = canvas.getBoundingClientRect()
-    const plot = panel.querySelector(".u-over")!.getBoundingClientRect()
+    const plot = canvas.closest(".plot")!.querySelector(".u-over")!.getBoundingClientRect()
     const [left, width] = [Math.round((plot.left - outer.left) * ratio), Math.round(plot.width * ratio)]
     const [top, height] = [Math.round((plot.top - outer.top) * ratio), Math.round(plot.height * ratio)]
     const { data } = canvas.getContext("2d")!.getImageData(left, top, width, height)
@@ -105,6 +104,41 @@ test("the line of the temperature is interrupted where the sample data has a gap
   expect(gap!.share).toBeLessThan(10.5 / 720)
   expect(gap!.from).toBeCloseTo((18 * 24 - 1) / 720, 2)
 })
+
+// colours counts the pixels of the data in a chart.
+const colours = (page: Page, title: string) =>
+  chart(page, title).locator("canvas").evaluate((canvas: HTMLCanvasElement) => {
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height)
+    const found = { cyan: 0, amber: 0 }
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, , b] = data.subarray(i)
+      if (b! - r! > 100) found.cyan++
+      if (r! - b! > 100) found.amber++
+    }
+    return found
+  })
+
+for (const [name, value, want] of [
+  ["below the limit", () => 40, { cyan: true, amber: false }],
+  ["at the limit", () => 50, { cyan: true, amber: false }],
+  ["above the limit", () => 55, { cyan: false, amber: true }],
+  ["one of them above the limit", (i: number) => (i === 400 ? 55 : 40), { cyan: true, amber: true }],
+] as const) {
+  test(`readings between two missing ones are drawn: ${name}`, async ({ page, server }) => {
+    await page.route("**/history?**", (route) => {
+      const points = Array.from({ length: 672 }, (_, i) => ({
+        taken_at: new Date(Date.now() - (671 - i) * 15 * 60_000).toISOString(),
+        status: i % 4 === 0 ? "ok" : "standby",
+        temperature_c: i % 4 === 0 ? value(i) : null,
+      }))
+      return route.fulfill({ json: { range: "7d", points } })
+    })
+    await openDrive(page, server, 1280, "Contoh HDD 4TB") // its limit is 50
+    await expect.poll(() => colours(page, "Suhu").then(({ cyan, amber }) => cyan + amber)).toBeGreaterThan(168 * 9)
+    const { cyan, amber } = await colours(page, "Suhu")
+    expect({ cyan: cyan > 0, amber: amber > 0 }).toEqual(want)
+  })
+}
 
 test("a chart follows the width of the window", async ({ page, server }) => {
   await openDrive(page, server, 1280, "Contoh NVMe 1TB")
