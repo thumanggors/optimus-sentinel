@@ -50,7 +50,9 @@ func TestOutboxMigrationKeepsRows(t *testing.T) {
 	s, err := openWithMigrations(path, schema(t, "0001_init.sql"))
 	must(t, err)
 	id := device(t, s, "a")
-	must(t, s.SaveSnapshot(model.Snapshot{DeviceID: id, TakenAt: t0, Status: "ok"}, nil, nil))
+	// Not SaveSnapshot, which needs the columns of later migrations.
+	_, err = s.db.Exec(`INSERT INTO snapshots (device_id, taken_at, status, firmware) VALUES (?, ?, 'ok', '')`, id, formatTime(t0))
+	must(t, err)
 	a := queuedAlert(id, "pending", alert.Warning)
 	must(t, s.SaveAlert(&a))
 	must(t, s.Close())

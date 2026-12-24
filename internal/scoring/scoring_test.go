@@ -338,3 +338,70 @@ func TestTemperatureBitCountsBelowTheLimits(t *testing.T) {
 		}
 	}
 }
+
+// prefail is a disk with these prefail attributes, of which some are failing.
+func prefail(ids, failing []int) model.Metrics {
+	m := healthyATA()
+	m.PrefailBelowThreshold = model.Ptr(len(failing) > 0)
+	m.PrefailIDs, m.PrefailFailingIDs = ids, failing
+	return m
+}
+
+func TestFailingPrefailAttributeMustBeSeenHealthy(t *testing.T) {
+	none := []int{}
+	old := func(failing bool) model.Metrics { // stored before the IDs were
+		m := healthyATA()
+		m.PrefailBelowThreshold = &failing
+		return m
+	}
+	noTable := healthyATA()
+	noTable.PrefailBelowThreshold = nil
+	failed := prefail([]int{1, 5}, []int{5})
+
+	const clear, firing, silent = "clear", "firing", "silent" // silent: fires, but the newest sample does not tell
+	for name, c := range map[string]struct {
+		history []model.Metrics
+		want    string
+	}{
+		"failing":                   {[]model.Metrics{failed}, firing},
+		"row missing":               {[]model.Metrics{failed, prefail([]int{1}, none)}, silent},
+		"row missing for long":      {[]model.Metrics{failed, prefail([]int{1}, none), prefail([]int{1}, none)}, silent},
+		"another row fails":         {[]model.Metrics{failed, prefail([]int{1}, []int{1})}, firing},
+		"both failed, one back":     {[]model.Metrics{failed, prefail([]int{1}, []int{1}), prefail([]int{1}, none)}, silent},
+		"seen healthy in turns":     {[]model.Metrics{prefail([]int{1, 5}, []int{1, 5}), prefail([]int{1}, none), prefail([]int{5}, none)}, silent},
+		"seen healthy together":     {[]model.Metrics{prefail([]int{1, 5}, []int{1, 5}), prefail([]int{1}, none), prefail([]int{1, 5}, none)}, clear},
+		"row healthy":               {[]model.Metrics{failed, prefail([]int{1}, none), prefail([]int{1, 5}, none)}, clear},
+		"missing after a clean one": {[]model.Metrics{failed, prefail([]int{1, 5}, none), prefail([]int{1}, none)}, clear},
+		"table missing":             {[]model.Metrics{failed, noTable}, silent},
+		"table missing, then row":   {[]model.Metrics{failed, noTable, prefail([]int{1}, none)}, silent},
+		"never failed":              {[]model.Metrics{prefail([]int{1, 5}, none), prefail([]int{1}, none)}, clear},
+		"old samples":               {[]model.Metrics{old(true), old(false)}, clear},
+		"old sample, then missing":  {[]model.Metrics{old(true), noTable}, silent},
+		"old sample, then new":      {[]model.Metrics{old(true), prefail([]int{1}, none)}, clear},
+		"IDs, then none":            {[]model.Metrics{failed, old(false)}, silent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var pts []pt
+			for _, m := range c.history {
+				pts = append(pts, pt{0, m})
+			}
+			in := series(pts...)
+			in.Device = model.Device{Protocol: "ATA", Kind: "HDD"}
+			got := Assess(in)
+
+			isClear, listed := got.Clear["ata_prefail"]
+			eq(t, listed, c.want != silent)
+			eq(t, isClear, c.want == clear)
+			eq(t, got.Clear["score_critical"], c.want == clear)
+			if c.want == clear {
+				eq(t, score(t, got), 100)
+				return
+			}
+			eq(t, score(t, got), 20)
+			if len(got.Reasons) != 1 || got.Reasons[0].RuleID != "ata_prefail" {
+				t.Fatalf("reasons = %+v", got.Reasons)
+			}
+			eq(t, strings.Contains(got.Reasons[0].Message, "tidak dilaporkan pada pembacaan terbaru"), c.want == silent)
+		})
+	}
+}

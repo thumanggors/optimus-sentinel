@@ -104,7 +104,7 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - HDD yang sedang standby dilewati agar tidak terbangun.
 - Bila drive berhenti melaporkan suatu data, nilai terakhirnya tetap dipakai dalam penilaian dan alasannya diberi keterangan. Alert terkait tidak dianggap selesai sampai drive melaporkan data itu lagi dan nilainya normal.
 - Drive yang tadinya melaporkan metrik kunci lalu tidak lagi melaporkan satu pun dihitung gagal dibaca.
-- Baris atribut ATA yang hilang tidak selalu terdeteksi untuk aturan ambang prefail: bila baris yang gagal hilang tetapi baris prefail lain masih ada, alert itu bisa dianggap selesai.
+- Atribut prefail ATA yang gagal tetap dihitung gagal sampai satu pembacaan memuat semua atribut yang pernah gagal itu dalam keadaan sehat. Bila drive tidak pernah melaporkan barisnya lagi, alert itu tetap terbuka. Ini tidak berlaku untuk kegagalan yang hanya tercatat di database versi lama, karena ID atributnya belum disimpan.
 - Bila `smartctl` menyebut nama device yang sama lebih dari sekali, hanya yang pertama dibaca dan sebuah peringatan ditampilkan.
 - Selama database tidak bisa ditulis, alert kritis yang belum tersimpan dikirim lagi pada setiap proses. Tanpa database, tren, suhu, dan drive yang hilang tidak bisa dinilai.
 - Drive yang hilang dari pemindaian dihitung gagal dibaca sampai alert-nya muncul (3 kali berturut-turut), lalu tetap ditampilkan sampai 7 hari sejak terakhir terlihat. Ini juga berlaku untuk drive USB yang sengaja dicabut.

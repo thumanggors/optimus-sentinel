@@ -199,7 +199,8 @@ func (s *Store) Devices() ([]StoredDevice, error) {
 const metricColumns = `temperature_c, temp_warn_c, temp_crit_c, percentage_used, available_spare_pct,
 	spare_threshold, power_on_hours, power_cycles, bytes_written, bytes_read, media_errors,
 	error_log_entries, unsafe_shutdowns, reallocated_sectors, reported_uncorrect, pending_sectors,
-	offline_uncorrectable, crc_errors, critical_warning, smart_passed, prefail_below_threshold`
+	offline_uncorrectable, crc_errors, critical_warning, smart_passed, prefail_below_threshold,
+	prefail_ids, prefail_failing_ids`
 
 func metricArgs(m model.Metrics) []any {
 	return []any{m.TemperatureC, m.TempWarnC, m.TempCritC, m.PercentageUsed, m.AvailableSparePct,
@@ -207,7 +208,8 @@ func metricArgs(m model.Metrics) []any {
 		nullUint(m.BytesRead), nullUint(m.MediaErrors), nullUint(m.ErrorLogEntries),
 		nullUint(m.UnsafeShutdowns), nullUint(m.ReallocatedSectors), nullUint(m.ReportedUncorrect),
 		nullUint(m.PendingSectors), nullUint(m.OfflineUncorrectable), nullUint(m.CRCErrors),
-		m.CriticalWarning, m.SmartPassed, m.PrefailBelowThreshold}
+		m.CriticalWarning, m.SmartPassed, m.PrefailBelowThreshold,
+		idList(m.PrefailIDs), idList(m.PrefailFailingIDs)}
 }
 
 // SaveSnapshot stores a reading and its attributes. The raw report is kept once
@@ -341,7 +343,8 @@ func (s *Store) History(deviceID string, since time.Time) ([]model.Snapshot, err
 			&m.TemperatureC, &m.TempWarnC, &m.TempCritC, &m.PercentageUsed, &m.AvailableSparePct,
 			&m.SpareThreshold, &hours, &cycles, &written, &read, &media, &errlog, &unsafe, &realloc,
 			&reported, &pending, &offline, &crc,
-			&m.CriticalWarning, &m.SmartPassed, &m.PrefailBelowThreshold); err != nil {
+			&m.CriticalWarning, &m.SmartPassed, &m.PrefailBelowThreshold,
+			(*idList)(&m.PrefailIDs), (*idList)(&m.PrefailFailingIDs)); err != nil {
 			return nil, err
 		}
 		m.PowerOnHours, m.PowerCycles = hours.ptr(), cycles.ptr()
@@ -526,4 +529,26 @@ func (u uint64Value) ptr() *uint64 {
 		return nil
 	}
 	return &u.v
+}
+
+// idList is stored as a JSON array, so that an empty list differs from nil.
+type idList []int
+
+func (l idList) Value() (driver.Value, error) {
+	if l == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal([]int(l))
+	return string(b), err
+}
+
+func (l *idList) Scan(src any) error {
+	*l = nil
+	switch x := src.(type) {
+	case nil:
+		return nil
+	case string:
+		return json.Unmarshal([]byte(x), (*[]int)(l))
+	}
+	return fmt.Errorf("unexpected %T in an ID list column", src)
 }

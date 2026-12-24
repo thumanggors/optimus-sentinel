@@ -12,7 +12,7 @@ import (
 )
 
 // RulesetVersion names the set of rules and weights behind an Assessment.
-const RulesetVersion = "2026.12-draft.2"
+const RulesetVersion = "2026.12-draft.3"
 
 const (
 	// WornOutPct is the wear at which the vendor's endurance rating is used up.
@@ -73,12 +73,20 @@ func Assess(in Input) Assessment {
 	a.Confidence = confidenceFor(in.Device, base, a.Stale)
 
 	known := lastKnown(oks)
+	unseen := prefailNotSeenHealthy(oks)
+	if len(unseen) > 0 {
+		known.PrefailBelowThreshold = model.Ptr(true)
+	}
 	reasons := latestReasons(known, smartFailed(in.Device.Protocol, oks))
 	reasons = append(reasons, trendReasons(oks, base)...)
 	warn, crit := temperatureLimits(in.Device.Kind, known)
 	a.Reasons = append(slices.Clone(reasons), temperatureReasons(oks, warn, crit, temperatureSamples)...)
 
 	reported := reportedRules(latest.Metrics, known)
+	if p := latest.Metrics.PrefailBelowThreshold; p != nil && !*p && len(unseen) > 0 {
+		// The other attributes are fine, which tells nothing about these.
+		reported["ata_prefail"] = false
+	}
 	for i, r := range a.Reasons {
 		if !reported[r.RuleID] {
 			a.Reasons[i].Message += ", tidak dilaporkan pada pembacaan terbaru"
@@ -150,6 +158,27 @@ func lastKnown(oks []model.Snapshot) model.Metrics {
 		k.PrefailBelowThreshold = cmp.Or(k.PrefailBelowThreshold, m.PrefailBelowThreshold)
 	}
 	return k
+}
+
+// prefailNotSeenHealthy returns the IDs of the ATA prefail attributes that failed
+// since the last clean sample: one that has all of them and none failing. A sample
+// without IDs, such as one stored before those were kept, changes nothing.
+func prefailNotSeenHealthy(oks []model.Snapshot) []int {
+	var failed []int
+	for _, s := range oks {
+		m := s.Metrics
+		for _, id := range m.PrefailFailingIDs {
+			if !slices.Contains(failed, id) {
+				failed = append(failed, id)
+			}
+		}
+		if !slices.ContainsFunc(failed, func(id int) bool {
+			return !slices.Contains(m.PrefailIDs, id) || slices.Contains(m.PrefailFailingIDs, id)
+		}) {
+			failed = nil
+		}
+	}
+	return failed
 }
 
 // smartFailed reports whether the last known SMART status is a failure. On NVMe

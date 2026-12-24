@@ -26,6 +26,9 @@ type Metrics struct {
 	PendingSectors, OfflineUncorrectable, CRCErrors    *uint64
 	CriticalWarning                                    *uint8
 	SmartPassed, PrefailBelowThreshold                 *bool
+	// IDs of the ATA prefail attributes in the reading, and of those that are
+	// below their threshold now. Empty means none, nil means unavailable.
+	PrefailIDs, PrefailFailingIDs []int
 }
 
 type Snapshot struct {

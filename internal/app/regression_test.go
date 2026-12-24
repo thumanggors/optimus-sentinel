@@ -528,3 +528,43 @@ func TestTemperatureBitWarnsOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestLostPrefailAttributeIsNotRecovery(t *testing.T) {
+	// The raw value cannot be parsed, so the row counts by its flags alone.
+	row := func(id int, whenFailed string) string {
+		return fmt.Sprintf(`{"id": %d, "when_failed": %q, "flags": {"prefailure": true}, "raw": {"string": "a/b"}}`, id, whenFailed)
+	}
+	disk := func(rows ...string) string {
+		pending := `{"id": 197, "raw": {"string": "0"}}`
+		return fmt.Sprintf(`{"device": {"protocol": "ATA"}, "model_name": "M", "serial_number": "H",
+			"ata_smart_attributes": {"table": [%s]}}`, strings.Join(append(rows, pending), ","))
+	}
+	e := newEnv(t)
+	e.col.set(hdd, disk(row(1, ""), row(5, "now")), nil)
+	id := e.cycle()[0].Device.ID
+	e.col.set(hdd, disk(row(1, "")), nil)
+	for i := 2; i <= 5; i++ {
+		r := e.cycle()[0]
+		if s := r.Assessment.Score; s == nil || *s > 20 {
+			t.Errorf("sample %d: score %v without the failing row", i, s)
+		}
+		for _, rule := range []string{"ata_prefail", "score_critical"} {
+			if a, ok := e.alert(id, rule); !ok || a.OKStreak != 0 {
+				t.Errorf("sample %d: %s open %v, streak %d", i, rule, ok, a.OKStreak)
+			}
+		}
+	}
+	e.col.set(hdd, disk(row(1, ""), row(5, "")), nil)
+	for i := range 3 {
+		if _, ok := e.alert(id, "ata_prefail"); !ok {
+			t.Errorf("resolved after %d healthy samples", i)
+		}
+		e.cycle()
+	}
+	if got := e.active(id); len(got) != 0 {
+		t.Errorf("still open after 3 healthy samples: %+v", got)
+	}
+	if n := e.sentCount("ata_prefail"); n != 1 {
+		t.Errorf("ata_prefail sent %d times", n)
+	}
+}

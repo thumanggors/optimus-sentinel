@@ -65,13 +65,19 @@ func parseATA(rep *report, res *Result) {
 		return
 	}
 	prefail, failing := false, false
+	ids, failingIDs := []int{}, []int{}
 	for _, a := range rep.ATAAttributes.Table {
-		prefail = prefail || a.Flags.Prefailure
-		if a.Flags.Prefailure && a.WhenFailed == "now" {
-			failing = true
-		}
-
 		id, raw := integer(a.ID), a.Raw.count()
+		if a.Flags.Prefailure {
+			now := a.WhenFailed == "now"
+			prefail, failing = true, failing || now
+			if id != nil {
+				ids = append(ids, *id)
+				if now {
+					failingIDs = append(failingIDs, *id)
+				}
+			}
+		}
 		if id == nil || raw == nil {
 			continue
 		}
@@ -100,6 +106,7 @@ func parseATA(rep *report, res *Result) {
 	}
 	if prefail {
 		m.PrefailBelowThreshold = &failing
+		m.PrefailIDs, m.PrefailFailingIDs = ids, failingIDs
 	}
 }
 

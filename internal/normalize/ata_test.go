@@ -30,6 +30,8 @@ func TestParseATA(t *testing.T) {
 		OfflineUncorrectable:  model.Ptr(uint64(0)),
 		SmartPassed:           model.Ptr(true),
 		PrefailBelowThreshold: model.Ptr(false),
+		PrefailIDs:            []int{5},
+		PrefailFailingIDs:     []int{},
 	})
 	eq(t, len(r.Attributes), 4)
 	eq(t, r.Attributes[1], model.ATAAttribute{
@@ -97,8 +99,20 @@ func TestParseATAUnusableRawValue(t *testing.T) {
 		{"id":197,"raw":{"value":-1}},
 		{"id":198,"raw":{"value":99999999999999999999999},"when_failed":"now","flags":{"prefailure":true}}]}}`))
 	must(t, err)
-	eq(t, r.Metrics, model.Metrics{PrefailBelowThreshold: model.Ptr(true)})
+	eq(t, r.Metrics, model.Metrics{PrefailBelowThreshold: model.Ptr(true),
+		PrefailIDs: []int{198}, PrefailFailingIDs: []int{198}})
 	eq(t, len(r.Attributes), 0)
+}
+
+func TestParseATAPrefailIDs(t *testing.T) {
+	r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[
+		{"id":1,"when_failed":"past","flags":{"prefailure":true},"raw":{"value":0}},
+		{"id":5,"when_failed":"now","flags":{"prefailure":true},"raw":{"value":1,"string":"a/b"}},
+		{"id":9,"when_failed":"now","flags":{"prefailure":false},"raw":{"value":0}},
+		{"id":10,"when_failed":"","flags":{"prefailure":true}}]}}`))
+	must(t, err)
+	eq(t, r.Metrics.PrefailIDs, []int{1, 5, 10})
+	eq(t, r.Metrics.PrefailFailingIDs, []int{5})
 }
 
 func TestParseWWN(t *testing.T) {
@@ -147,7 +161,8 @@ func TestParseATAUnrecognisedRawStringStillFails(t *testing.T) {
 	r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[
 		{"id":5,"when_failed":"now","flags":{"prefailure":true},"raw":{"value":5,"string":"a/b"}}]}}`))
 	must(t, err)
-	eq(t, r.Metrics, model.Metrics{PrefailBelowThreshold: model.Ptr(true)})
+	eq(t, r.Metrics, model.Metrics{PrefailBelowThreshold: model.Ptr(true),
+		PrefailIDs: []int{5}, PrefailFailingIDs: []int{5}})
 	eq(t, len(r.Attributes), 0)
 }
 
@@ -163,4 +178,6 @@ func TestParseATANoPrefailAttributeIsUnknown(t *testing.T) {
 	r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[{"id":9,"raw":{"value":1}}]}}`))
 	must(t, err)
 	eq(t, r.Metrics.PrefailBelowThreshold, (*bool)(nil))
+	eq(t, r.Metrics.PrefailIDs, []int(nil))
+	eq(t, r.Metrics.PrefailFailingIDs, []int(nil))
 }

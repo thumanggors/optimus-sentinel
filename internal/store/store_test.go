@@ -100,6 +100,7 @@ func TestSnapshotRoundTripKeepsNil(t *testing.T) {
 		OfflineUncorrectable: model.Ptr[uint64](0), CRCErrors: model.Ptr[uint64](0),
 		CriticalWarning: model.Ptr[uint8](0),
 		SmartPassed:     model.Ptr(false), PrefailBelowThreshold: model.Ptr(false),
+		PrefailIDs: []int{}, PrefailFailingIDs: []int{},
 	}
 	// Every field must be listed above, so none escapes the round trip.
 	v := reflect.ValueOf(zero)
@@ -112,6 +113,10 @@ func TestSnapshotRoundTripKeepsNil(t *testing.T) {
 	distinct := model.Metrics{}
 	d := reflect.ValueOf(&distinct).Elem()
 	for i := range d.NumField() {
+		if d.Field(i).Kind() == reflect.Slice {
+			d.Field(i).Set(reflect.ValueOf([]int{i + 1, 0}))
+			continue
+		}
 		p := reflect.New(d.Field(i).Type().Elem())
 		switch p.Elem().Kind() {
 		case reflect.Int:
@@ -742,5 +747,24 @@ func TestDevicesListsKeysMostRecentFirst(t *testing.T) {
 	}
 	if got[0].RatingTBWBytes != nil || got[1].RatingTBWBytes == nil || *got[1].RatingTBWBytes != 7 || got[1].Kind != "unknown" {
 		t.Fatalf("fields not read back: %+v", got)
+	}
+}
+
+func TestPrefailMigrationKeepsOldSnapshots(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := openWithMigrations(path, schema(t, "0001_init.sql", "0002_outbox.sql"))
+	must(t, err)
+	id := device(t, s, "a")
+	_, err = s.db.Exec(`INSERT INTO snapshots (device_id, taken_at, status, firmware, prefail_below_threshold)
+		VALUES (?, ?, 'ok', 'F', 1)`, id, formatTime(t0))
+	must(t, err)
+	must(t, s.Close())
+
+	got, err := openAt(t, path).History(id, time.Time{})
+	must(t, err)
+	want := []model.Snapshot{{DeviceID: id, Firmware: "F", TakenAt: t0, Status: "ok",
+		Metrics: model.Metrics{PrefailBelowThreshold: model.Ptr(true)}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }
