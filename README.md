@@ -178,7 +178,9 @@ Bila database tidak bisa dibuka, drive tetap dibaca dan dinilai dari pembacaan s
 
 Skor rendah tidak mengubah kode keluar. Drive standby yang belum pernah terbaca dilaporkan sebagai kesalahan, karena belum ada datanya.
 
-Jangan jalankan `once` pada database milik service yang sedang berjalan (`sentinel.db` di folder datanya). Keduanya tidak saling menunggu, sehingga alert yang baru ditandai sudah dilihat bisa terbuka lagi dan diingatkan ulang. Pakai file database lain, seperti pada contoh di atas.
+Jangan jalankan `once` pada database milik service atau `run` yang sedang berjalan (`sentinel.db` di folder datanya). Tidak ada yang mencegahnya, padahal keduanya tidak saling menunggu, sehingga alert yang baru ditandai sudah dilihat bisa terbuka lagi dan diingatkan ulang. Pakai file database lain, seperti pada contoh di atas.
+
+Jangan juga jalankan `run` pada folder data milik service yang sedang berjalan. Yang kedua berhenti dengan pesan bahwa folder datanya sudah dipakai; hentikan service itu dulu, atau pakai `--data` dengan folder lain.
 
 ### Pemantauan terus-menerus
 
@@ -193,9 +195,10 @@ Drive dibaca segera setelah mulai, lalu tiap interval (bawaan 15 menit), sampai 
 | `config.json` | Pengaturan, bila sudah pernah disimpan. Perubahan `smartctl` dan `port` berlaku setelah dijalankan ulang; interval dan webhook yang diubah lewat API berlaku langsung. |
 | `sentinel.db` | Histori drive, alert, dan antrean pengiriman |
 | `api.token` | Token untuk API di `127.0.0.1`, port bawaan 47800 |
+| `sentineld.lock` | Penanda bahwa folder sedang dipakai. Isinya kosong, dan file itu tetap ada setelah program berhenti. |
 | `sentineld.log` | Log. Setelah 5 MB diganti namanya menjadi `sentineld.log.1`, yang menimpa file lama. |
 
-Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), atau database tidak bisa dibuka. Selama berhenti, tidak ada drive yang dipantau.
+Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), folder data sedang dipakai `sentineld` lain, atau database tidak bisa dibuka. Selama berhenti, tidak ada drive yang dipantau.
 
 Bila port sudah dipakai atau `api.token` bermasalah, drive tetap dipantau dan webhook tetap dikirim. API dicoba lagi tiap 30 detik, dan sebabnya tercatat di log.
 
@@ -203,7 +206,7 @@ Di Windows, rahasia webhook hanya bisa dibuka oleh akun yang menyimpannya. Bila 
 
 ### Webhook
 
-Bagian ini untuk `once`. Pada `run`, webhook diatur lewat API dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari.
+Bagian ini untuk `once`. Pada `run`, webhook diatur lewat API dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dikirim ke sana ikut dikirim. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 

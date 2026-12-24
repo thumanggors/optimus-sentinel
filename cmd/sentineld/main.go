@@ -56,8 +56,9 @@ folder data. Di Linux keduanya hanya menampilkan langkah untuk systemd.
               pakai folder data yang sudah berisi; periksa dulu isinya, karena
               program tidak bisa memastikan siapa yang membuatnya
 
-Jangan jalankan once pada database milik service yang sedang berjalan: alert
-yang baru ditandai sudah dilihat bisa terbuka lagi. Pakai file database lain.
+Jangan jalankan once pada database milik service atau run yang sedang berjalan:
+alert yang baru ditandai sudah dilihat bisa terbuka lagi. Pakai file database
+lain. run menolak folder data yang sedang dipakai service atau run lain.
 
 Jalankan sebagai Administrator (Windows) atau root (Linux).
 `

@@ -31,6 +31,7 @@ import (
 
 const (
 	dbName     = "sentinel.db"
+	lockName   = "sentineld.lock"
 	stopWithin = 8 * time.Second // for everything
 	httpWithin = 2 * time.Second // for open requests, as part of it
 )
@@ -129,6 +130,22 @@ func Run(ctx context.Context, o Options) (err error) {
 	if err := o.SecureDir(o.DataDir); err != nil {
 		return err
 	}
+	// Before the log, which belongs to whoever holds the lock.
+	lock, lockErr := platform.Lock(filepath.Join(o.DataDir, lockName))
+	if errors.Is(lockErr, platform.ErrLocked) {
+		return fmt.Errorf("folder data %q %w, hentikan sentineld lain yang berjalan di sana lebih dulu", o.DataDir, lockErr)
+	}
+	left := false // whether a cycle is still running when Run returns
+	unlock := func() {
+		if lock != nil {
+			lock.Close()
+		}
+	}
+	defer func() {
+		if !left {
+			unlock()
+		}
+	}()
 	if o.Log == nil {
 		file := &rotatingFile{path: filepath.Join(o.DataDir, logName), limit: maxLog}
 		defer file.Close()
@@ -144,6 +161,10 @@ func Run(ctx context.Context, o Options) (err error) {
 		}
 	}()
 
+	if lockErr != nil {
+		// A drive that is failing may refuse the file, and has to be monitored.
+		s.log.printf("%s tidak bisa dikunci, pastikan tidak ada sentineld lain di folder data ini: %v", lockName, lockErr)
+	}
 	c, err := config.Load(s.dir)
 	if err != nil {
 		return err
@@ -195,6 +216,11 @@ func Run(ctx context.Context, o Options) (err error) {
 	case <-done:
 	case <-time.After(o.stopWithin):
 		s.log.printf("siklus yang berjalan belum selesai dan ditinggalkan")
+		left = true
+		go func() {
+			<-done
+			unlock()
+		}()
 	}
 	return nil
 }
