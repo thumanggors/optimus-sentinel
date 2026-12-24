@@ -19,6 +19,8 @@ import (
 )
 
 const (
+	// How long an alert that could not be stored is not sent again.
+	repeatDirect = 24 * time.Hour
 	// How long a drive that vanished from the scan still counts as failing.
 	absentWindow = 7 * 24 * time.Hour
 	// Name under which deliveries are recorded and queued.
@@ -57,6 +59,20 @@ type App struct {
 	// could not be stored. It may be changed between runs.
 	Channels []string
 	Assess   func(scoring.Input) scoring.Assessment // nil = scoring.Assess
+
+	// The last alerts that sendDirect got through. They are not in the database, so
+	// every run raises them again.
+	direct map[directKey]directSend
+}
+
+// directKey names a rule of a drive: by ID, or by path and serial without one,
+// because another drive may take over the path.
+type directKey struct{ id, path, serial, rule string }
+
+type directSend struct {
+	at       time.Time
+	severity alert.Severity
+	value    uint64
 }
 
 // DeviceReport is the result for one drive. Device has no ID when the drive
@@ -524,7 +540,7 @@ func (a *App) saveAlerts(d model.Device, changed, notify []alert.Alert, now time
 			n.ID = saved
 		}
 		// An unsaved alert is raised again in the next run, so only a critical one
-		// is worth sending each time. The one-time events device_new and
+		// is worth sending. The one-time events device_new and
 		// firmware_changed are lost, and only the error in the report tells of it.
 		if ok || n.Severity == alert.Critical {
 			queue = append(queue, outgoing{n, d})
@@ -624,10 +640,20 @@ func (a *App) deliver(ctx context.Context, queue []outgoing) error {
 
 // sendDirect sends the alerts that could not be queued, all at once so that a
 // slow answer to one does not use up the time of the others. It returns after
-// directTimeout even if the notifier does not.
+// directTimeout even if the notifier does not. What was sent within repeatDirect
+// is left out unless it got worse.
 func (a *App) sendDirect(ctx context.Context, queue []outgoing) error {
+	now := a.now()
+	queue = slices.DeleteFunc(queue, func(o outgoing) bool {
+		last, ok := a.direct[keyOf(o)]
+		return ok && now.Sub(last.at).Abs() < repeatDirect && o.alert.Severity <= last.severity && o.alert.Value <= last.value
+	})
 	if a.Notifier == nil {
-		return nil
+		var errs []error
+		for _, o := range queue {
+			errs = append(errs, fmt.Errorf("alert %s untuk %s tidak bisa disimpan dan tidak ada webhook untuk mengirimnya", o.alert.RuleID, o.device.Path))
+		}
+		return errors.Join(errs...)
 	}
 	ctx, cancel := context.WithTimeout(ctx, directTimeout)
 	defer cancel()
@@ -647,11 +673,27 @@ func (a *App) sendDirect(ctx context.Context, queue []outgoing) error {
 		select {
 		case err = <-results[i]:
 		case <-ctx.Done():
-			err = ctx.Err()
+			select {
+			case err = <-results[i]: // it was sent just in time
+			default:
+				err = ctx.Err()
+			}
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("alert %s untuk %s tidak terkirim: %w", o.alert.RuleID, o.device.Path, err))
+			continue
 		}
+		if a.direct == nil {
+			a.direct = map[directKey]directSend{}
+		}
+		a.direct[keyOf(o)] = directSend{now, o.alert.Severity, o.alert.Value}
 	}
 	return errors.Join(errs...)
+}
+
+func keyOf(o outgoing) directKey {
+	if o.device.ID != "" {
+		return directKey{id: o.device.ID, rule: o.alert.RuleID}
+	}
+	return directKey{path: o.device.Path, serial: o.device.Serial, rule: o.alert.RuleID}
 }

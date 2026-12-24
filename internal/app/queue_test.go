@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,8 +195,6 @@ func TestDirectSendDoesNotHoldUpTheRun(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v", took)
 	}
-	e.app.Notifier = nil
-	e.cycle()
 }
 
 // The alerts were raised without a webhook, or by the once command.
@@ -225,4 +225,96 @@ func TestOpenAlertsThatNeverReachedTheWebhookAreQueuedOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Nothing can be saved, so every run raises the same alerts again.
+func TestUnsavedCriticalIsSentOnceADay(t *testing.T) {
+	for name, prepare := range map[string]func(e *env){
+		"no database":   func(e *env) { e.app.Store = nil },
+		"unknown drive": func(e *env) { e.refuseWrites() },
+		"known drive": func(e *env) {
+			e.col.set(nvme, healthyNVMe(), nil)
+			e.cycle()
+			e.refuseWrites()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t)
+			prepare(e)
+			var mu sync.Mutex
+			sent, down := map[string]int{}, true
+			e.app.Notifier = notifyFunc(func(_ context.Context, a alert.Alert) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if down {
+					return errors.New("webhook down")
+				}
+				sent[a.RuleID]++
+				return nil
+			})
+			start := e.now
+			run := func(after time.Duration, json string, want map[string]int) {
+				t.Helper()
+				e.now = start.Add(after)
+				e.col.set(nvme, json, nil)
+				e.app.RunOnce(context.Background())
+				if !maps.Equal(sent, want) {
+					t.Fatalf("after %v: sent %v, want %v", after, sent, want)
+				}
+			}
+			run(0, failingNVMe(), map[string]int{})
+			down = false // what failed must not count as sent
+			for i := range 30 {
+				run(time.Duration(i+1)*time.Minute, failingNVMe(), map[string]int{"smart_failed": 1, "nvme_reliability": 1, "score_critical": 1})
+			}
+			run(23*time.Hour, failingNVMe(), map[string]int{"smart_failed": 1, "nvme_reliability": 1, "score_critical": 1})
+			run(25*time.Hour, failingNVMe(), map[string]int{"smart_failed": 2, "nvme_reliability": 2, "score_critical": 2})
+		})
+	}
+}
+
+func TestDirectSendRepeatsWhatIsWorseOrOfAnotherDrive(t *testing.T) {
+	now := t0
+	n := &fakeNotifier{}
+	var mu sync.Mutex
+	a := &App{Now: func() time.Time { return now }, Notifier: notifyFunc(func(ctx context.Context, x alert.Alert) error {
+		mu.Lock()
+		defer mu.Unlock()
+		_, err := n.Send(ctx, x, model.Device{})
+		return err
+	})}
+	send := func(d model.Device, value uint64, want int) {
+		t.Helper()
+		x := alert.Alert{RuleID: "r", Severity: alert.Critical, Value: value}
+		if err := a.sendDirect(context.Background(), []outgoing{{x, d}}); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.sent) != want {
+			t.Fatalf("value %d: sent %d times, want %d", value, len(n.sent), want)
+		}
+	}
+	one := model.Device{Path: "/dev/sda", Serial: "1"}
+	send(one, 5, 1)
+	send(one, 4, 1)
+	send(one, 5, 1)
+	send(one, 6, 2)
+	send(one, 6, 2)
+	send(model.Device{Path: "/dev/sda", Serial: "2"}, 6, 3) // swapped
+	known := model.Device{ID: "id", Path: "/dev/sda", Serial: "1"}
+	send(known, 6, 4)
+	known.Path = "/dev/sdb"
+	send(known, 6, 4)
+	now = now.Add(-25 * time.Hour) // the clock was ahead
+	send(known, 6, 5)
+}
+
+func TestCriticalThatCanNeitherBeSavedNorSentIsAnError(t *testing.T) {
+	e := newQueueEnv(t)
+	e.app.Store, e.app.Notifier = nil, nil
+	e.col.set(nvme, failingNVMe(), nil)
+	if _, err := e.app.RunOnce(context.Background()); err == nil || !strings.Contains(err.Error(), "smart_failed") {
+		t.Errorf("err = %v", err)
+	}
+	e.col.set(nvme, healthyNVMe(), nil)
+	e.cycle()
 }

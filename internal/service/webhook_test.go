@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"optimus-sentinel/internal/config"
+	"optimus-sentinel/internal/store"
 )
 
 const hookSecret = "0123456789abcdef-secret"
@@ -110,5 +111,25 @@ func TestNewWebhookGetsWaitingAlertsAtOnce(t *testing.T) {
 	r.stop()
 	if n := len(good.received()); n != total || int(bad.tries.Load()) != total {
 		t.Errorf("sent %d, want %d", n, total)
+	}
+}
+
+func TestUnwritableDatabaseDoesNotFloodTheWebhook(t *testing.T) {
+	h, s := newHook(t), newSetup(t)
+	s.minute = 5 * time.Millisecond
+	saveConfig(t, s.DataDir, setWebhook(t, h.URL, hookSecret))
+	saveConfig(t, s.DataDir, func(c *config.Config) { c.IntervalMinutes = 1 })
+	db, err := store.Open(filepath.Join(s.DataDir, dbName))
+	must(t, err)
+	must(t, db.Close())
+	for _, table := range []string{"alerts", "snapshots", "devices", "outbox", "assessments"} {
+		execDB(t, s.DataDir, "CREATE TRIGGER z_"+table+" BEFORE INSERT ON "+table+
+			" BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+	}
+	r := start(t, s)
+	r.wait("30 cycles", func() bool { return r.fake.scans.Load() > 30 })
+	r.stop()
+	if got := h.received(); len(got) != 3 { // one per critical rule
+		t.Errorf("%d cycles sent %d: %v", r.fake.scans.Load(), len(got), got)
 	}
 }
