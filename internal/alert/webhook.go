@@ -109,6 +109,10 @@ func (w Webhook) Send(ctx context.Context, a Alert, dev model.Device) (attempts 
 	}
 }
 
+// ValidateURL reports whether Send would accept the URL, so that a bad one can
+// be refused before there is an alert to lose. Its error never quotes the URL.
+func ValidateURL(raw string) error { return checkURL(raw) }
+
 // checkURL allows https, and plain http only to this machine.
 func checkURL(raw string) error {
 	// The parse error quotes the URL, so it is not wrapped.

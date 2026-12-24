@@ -56,6 +56,41 @@ func TestStartupErrors(t *testing.T) {
 	}
 }
 
+func TestBadWebhookURLIsAStartupError(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "data", "s.db")
+	for _, url := range []string{"http://hooks.example/token-abc", "https://hooks.example/%zz-token-abc", "token-abc", "https:///token-abc"} {
+		code, _, stderr := exec(t, "s3cret", "once", "--db", db, "--smartctl", filepath.Join(dir, "no-smartctl"), "--webhook", url)
+		if code != 2 || !strings.Contains(stderr, "--webhook harus") {
+			t.Errorf("%s: code %d, stderr %q", url, code, stderr)
+		}
+		if strings.Contains(stderr, "token-abc") || strings.Contains(stderr, "s3cret") {
+			t.Errorf("%s: secret or URL printed: %s", url, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(db)); !os.IsNotExist(err) {
+		t.Error("a bad webhook URL created the database directory")
+	}
+}
+
+func TestExitCode(t *testing.T) {
+	good, bad := app.DeviceReport{Status: "ok"}, app.DeviceReport{Status: "failed", Err: errors.New("x")}
+	for name, c := range map[string]struct {
+		reports []app.DeviceReport
+		err     error
+		want    int
+	}{
+		"all read":        {[]app.DeviceReport{good, good}, nil, 0},
+		"one drive bad":   {[]app.DeviceReport{good, bad}, nil, 1},
+		"delivery failed": {[]app.DeviceReport{good}, errors.New("x"), 1},
+		"no drives":       {nil, nil, 1},
+	} {
+		if got := exitCode(c.reports, c.err); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+}
+
 func TestScanFailureExitsNonZero(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "a", "b", "s.db")

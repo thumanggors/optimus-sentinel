@@ -2,9 +2,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -355,12 +357,17 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 	}
 
 	id := report.Device.ID
-	history, err := a.Store.History(id, time.Time{})
-	fail(err)
+	history, historyErr := a.Store.History(id, time.Time{})
 	snapshot := model.Snapshot{DeviceID: id, Firmware: r.parsed.Device.Firmware, TakenAt: now.UTC(),
 		Status: r.status, Metrics: r.parsed.Metrics}
 	firmwareChanged := r.status == "ok" && firmwareDiffers(history, snapshot.Firmware)
 	fail(a.Store.SaveSnapshot(snapshot, r.parsed.Attributes, r.raw))
+	if historyErr != nil {
+		// Judging by part of the history could resolve an alert that still holds.
+		fail(historyErr)
+		report.Assessment = unknown
+		return report, nil
+	}
 	history = append(history, snapshot)
 
 	report.Assessment = scoring.Assess(scoring.Input{Device: report.Device, History: history, Now: now})
@@ -389,7 +396,10 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 	}
 	var queue []outgoing
 	for _, n := range notify {
-		// An alert that was not saved comes up again in the next run.
+		// An alert that was not saved has no ID to record a delivery under. A
+		// condition that persists is raised again in the next run; the one-time
+		// events device_new and firmware_changed are lost, and only the storage
+		// error in the report tells of it.
 		if saved, ok := savedID[n.RuleID]; ok {
 			n.ID = saved
 			queue = append(queue, outgoing{n, report.Device})
@@ -421,11 +431,13 @@ func firmwareDiffers(history []model.Snapshot, firmware string) bool {
 	return false
 }
 
-// deliver sends the alerts one by one and returns the failures joined.
+// deliver sends the alerts one by one, the most severe first because retries can
+// hold up the rest, and returns the failures joined.
 func (a *App) deliver(ctx context.Context, queue []outgoing) error {
 	if a.Notifier == nil {
 		return nil
 	}
+	slices.SortStableFunc(queue, func(x, y outgoing) int { return cmp.Compare(y.alert.Severity, x.alert.Severity) })
 	var errs []error
 	for _, o := range queue {
 		attempts, err := a.Notifier.Send(ctx, o.alert, o.device)

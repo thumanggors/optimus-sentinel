@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -590,5 +592,53 @@ func TestStoredRatingReachesScoring(t *testing.T) {
 	d := e.cycle()[0].Device
 	if d.ID != id || d.RatingTBWBytes == nil || *d.RatingTBWBytes != 600e12 {
 		t.Errorf("got %+v", d)
+	}
+}
+
+// A partial history could make a rising counter look calm and resolve its alert.
+func TestUnreadableHistoryLeavesAlertsAlone(t *testing.T) {
+	e := newEnv(t)
+	e.col.set(hdd, fixture(t, "synthetic-ata-hdd.json"), nil)
+	id := e.cycle()[0].Device.ID
+	before := e.active(id)
+	assessments := e.count(`SELECT count(*) FROM assessments`)
+
+	db, err := sql.Open("sqlite", e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE snapshots SET taken_at = 'broken'`); err != nil {
+		t.Fatal(err)
+	}
+	e.notifier.sent = nil
+	e.col.set(hdd, drive("SYN0003", "F1", 0), nil)
+	e.col.reads[hdd] = fakeRead{json: strings.Replace(e.col.reads[hdd].json, `"M"`, `"SYNTHETIC HDD"`, 1)}
+	r := e.cycle()[0]
+	if r.Err == nil || r.Device.ID != id || r.Assessment.Score != nil || r.Assessment.Status != "unknown" {
+		t.Errorf("report %+v", r)
+	}
+	if n := e.count(`SELECT count(*) FROM snapshots`); n != 2 {
+		t.Errorf("%d snapshots, want the new one saved", n)
+	}
+	if n := e.count(`SELECT count(*) FROM assessments`); n != assessments {
+		t.Errorf("%d assessments, had %d", n, assessments)
+	}
+	if after := e.active(id); !reflect.DeepEqual(after, before) || len(e.notifier.sent) != 0 {
+		t.Errorf("alerts changed from %+v to %+v, sent %v", before, after, e.notifier.rules())
+	}
+}
+
+func TestMostSevereAlertIsDeliveredFirst(t *testing.T) {
+	e := newEnv(t)
+	e.col.set(hdd, fixture(t, "synthetic-ata-hdd.json"), nil)
+	e.col.set(nvme, strings.Replace(drive("BAD", "F1", 0), `"passed": true`, `"passed": false`, 1), nil)
+	e.cycle()
+	var got []alert.Severity
+	for _, s := range e.notifier.sent {
+		got = append(got, s.alert.Severity)
+	}
+	if len(got) < 3 || got[0] != alert.Critical || !slices.IsSortedFunc(got, func(a, b alert.Severity) int { return int(b - a) }) {
+		t.Errorf("severities in order of delivery: %v", got)
 	}
 }

@@ -52,8 +52,8 @@ Untuk tiap drive, program menampilkan model, hasil pembacaan, status, skor atau 
 | Kode keluar | Arti |
 |---|---|
 | 0 | Semua drive terbaca atau sedang standby |
-| 1 | Proses gagal, ada drive yang bermasalah saat dibaca atau disimpan, atau alert tidak terkirim |
-| 2 | Opsi salah; tidak ada drive yang dibaca |
+| 1 | Proses gagal, tidak ada drive yang ditemukan, ada drive yang bermasalah saat dibaca atau disimpan, atau alert tidak terkirim |
+| 2 | Opsi salah, termasuk URL webhook yang tidak valid; tidak ada drive yang dibaca |
 
 Skor rendah tidak mengubah kode keluar. Drive standby yang belum pernah terbaca dilaporkan sebagai kesalahan, karena belum ada datanya.
 
@@ -61,7 +61,7 @@ Skor rendah tidak mengubah kode keluar. Drive standby yang belum pernah terbaca 
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 
-Alert dikirim satu per satu setelah semua drive selesai dan hasilnya tampil. Bila server gagal menjawab, percobaan ulang bisa memakan sekitar 36 menit per alert. Ctrl+C menghentikannya.
+Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive selesai dan hasilnya tampil. Bila server gagal menjawab, percobaan ulang bisa memakan sekitar 36 menit per alert. Ctrl+C menghentikannya.
 
 ## Batasan
 

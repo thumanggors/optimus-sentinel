@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"optimus-sentinel/internal/alert"
@@ -24,7 +25,7 @@ import (
 const (
 	secretEnv = "SENTINEL_WEBHOOK_SECRET"
 
-	exitFailed = 1 // the run failed or a drive has an error
+	exitFailed = 1 // the run failed, found no drives, or a drive has an error
 	exitUsage  = 2 // nothing was read
 )
 
@@ -39,7 +40,7 @@ Jalankan sebagai Administrator (Windows) atau root (Linux).
 `
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
@@ -98,6 +99,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		if secret == "" {
 			return misuse("--webhook butuh rahasia di variabel " + secretEnv)
 		}
+		if alert.ValidateURL(*webhook) != nil {
+			return misuse("--webhook harus berupa URL https yang valid (http hanya untuk localhost dan 127.0.0.1)")
+		}
 		a.Notifier = alert.Webhook{URL: *webhook, Secret: []byte(secret)}
 	}
 
@@ -112,17 +116,23 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	defer a.Store.Close()
 
 	reports, err := a.RunOnce(ctx)
-	code := 0
 	if err != nil {
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
-		code = exitFailed
+	}
+	return exitCode(reports, err)
+}
+
+// exitCode treats finding no drives as a failure: nothing is being monitored.
+func exitCode(reports []app.DeviceReport, err error) int {
+	if err != nil || len(reports) == 0 {
+		return exitFailed
 	}
 	for _, r := range reports {
 		if r.Err != nil {
-			code = exitFailed
+			return exitFailed
 		}
 	}
-	return code
+	return 0
 }
 
 var readLabels = map[model.ReadStatus]string{
