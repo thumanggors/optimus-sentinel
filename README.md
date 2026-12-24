@@ -8,8 +8,8 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 
 - Diuji satu kali pada 2026-12-24 di Windows 11 dengan smartmontools 7.5: satu NVMe internal (Intel) dan satu NVMe lewat USB (bridge Realtek). Keduanya terbaca, dan nilai utama di database cocok dengan keluaran `smartctl`.
 - **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, pemakaian berhari-hari, dan webhook ke server sungguhan.
-- `sentineld run` baru diuji lewat tes otomatis dengan drive palsu, belum dengan `smartctl` sungguhan.
-- **`sentineld install`, `sentineld uninstall`, dan service-nya belum pernah dijalankan di sistem sungguhan.** Tes otomatis memakai pengelola service tiruan, jadi pemasangan, start otomatis, restart setelah gagal, dan catatan di Event Viewer belum terbukti bekerja. Pembuatan folder data dengan hak Administrator juga belum pernah dijalankan.
+- Service Windows diuji satu kali pada 2026-12-24 di komputer yang sama. `install` membuat folder data dengan izin yang benar, service membaca kedua NVMe lewat `smartctl` dan menjawab di API, lalu mulai sendiri setelah Windows di-restart dengan pengaturan webhook yang masih terbaca. Sesudahnya drive dibaca tiap 15 menit selama sekitar satu setengah jam. `uninstall` menghapus service dan membiarkan folder data.
+- **Belum terbukti pada service Windows:** restart otomatis setelah gagal, catatan di Event Viewer, pengiriman alert ke webhook (tidak ada alert peringatan atau kritis pada kedua drive), dan pemasangan ulang dengan `--use-existing-data`.
 - Unit systemd di `packaging/linux` dan langkah pemasangan Linux belum pernah dijalankan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
@@ -52,7 +52,7 @@ Bila foldernya sudah ada, isi dan izinnya hanya diperiksa, tidak diubah:
 
 Semua perintah di bagian ini untuk PowerShell yang dibuka sebagai Administrator.
 
-Bagian ini belum pernah dijalankan di sistem sungguhan, lihat [Status pengujian](#status-pengujian).
+Bagian ini baru diuji di satu komputer, lihat [Status pengujian](#status-pengujian).
 
 1. Pasang smartmontools.
 2. Salin program ke folder yang hanya bisa ditulis admin. Service berjalan sebagai SYSTEM, jadi `install` menolak program atau `smartctl` yang bisa diubah pengguna biasa. Dari folder proyek:
