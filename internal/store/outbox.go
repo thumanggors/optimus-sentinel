@@ -1,0 +1,139 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"optimus-sentinel/internal/alert"
+	"optimus-sentinel/internal/model"
+)
+
+// Queued is an alert waiting to be sent, or already sent, over one channel. The
+// alert carries what was copied when it was queued: Value, OKStreak, ResolvedAt
+// and LastNotifiedAt are not kept.
+type Queued struct {
+	ID               int64
+	Alert            alert.Alert
+	DeviceID         string
+	Attempts         int
+	CreatedAt, DueAt time.Time
+}
+
+// SaveAlertAndQueue saves the alert as SaveAlert does and queues it for each
+// channel, due at now. All of it happens or none does; on failure the ID of a
+// new alert stays 0.
+func (s *Store) SaveAlertAndQueue(a *alert.Alert, channels []string, now time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	id, err := saveAlert(tx, *a)
+	if err != nil {
+		return err
+	}
+	at := formatTime(now)
+	for _, channel := range channels {
+		if _, err := tx.Exec(`INSERT INTO outbox (alert_id, device_id, channel, rule_id, severity, state,
+				message, opened_at, created_at, due_at, attempts)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+			id, a.DeviceID, channel, a.RuleID, a.Severity, a.State, a.Message,
+			formatTime(a.OpenedAt), at, at); err != nil {
+			return fmt.Errorf("queue alert for %q: %w", channel, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.ID = id
+	return nil
+}
+
+const queuedColumns = `id, alert_id, device_id, rule_id, severity, state, message, opened_at,
+	attempts, created_at, due_at`
+
+// Due returns up to limit unfinished entries of a channel that are due at now,
+// the most severe first and then in the order they were queued.
+func (s *Store) Due(channel string, now time.Time, limit int) ([]Queued, error) {
+	return s.queued(`SELECT `+queuedColumns+` FROM outbox
+		WHERE channel = ? AND done_at IS NULL AND due_at <= ?
+		ORDER BY severity DESC, id LIMIT ?`, channel, formatTime(now), limit)
+}
+
+// After returns up to limit entries of a channel queued after the entry id,
+// finished or not, in the order they were queued.
+func (s *Store) After(channel string, id int64, limit int) ([]Queued, error) {
+	return s.queued(`SELECT `+queuedColumns+` FROM outbox
+		WHERE channel = ? AND id > ? ORDER BY id LIMIT ?`, channel, id, limit)
+}
+
+func (s *Store) queued(query string, args ...any) ([]Queued, error) {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Queued
+	for rows.Next() {
+		var q Queued
+		var opened, created, due string
+		a := &q.Alert
+		if err := rows.Scan(&q.ID, &a.ID, &a.DeviceID, &a.RuleID, &a.Severity, &a.State, &a.Message, &opened,
+			&q.Attempts, &created, &due); err != nil {
+			return nil, err
+		}
+		q.DeviceID = a.DeviceID
+		if a.OpenedAt, err = parseTime(opened); err != nil {
+			return nil, err
+		}
+		if q.CreatedAt, err = parseTime(created); err != nil {
+			return nil, err
+		}
+		if q.DueAt, err = parseTime(due); err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// Reschedule records the attempts made so far and when to try again.
+func (s *Store) Reschedule(id int64, attempts int, due time.Time) error {
+	return s.updateQueued("reschedule", id, `UPDATE outbox SET attempts = ?, due_at = ? WHERE id = ?`,
+		attempts, formatTime(due), id)
+}
+
+// Finish marks an entry as sent, or as given up when ok is false.
+func (s *Store) Finish(id int64, attempts int, ok bool, at time.Time) error {
+	return s.updateQueued("finish", id, `UPDATE outbox SET attempts = ?, ok = ?, done_at = ? WHERE id = ?`,
+		attempts, ok, formatTime(at), id)
+}
+
+// updateQueued runs an update of the single entry id.
+func (s *Store) updateQueued(what string, id int64, query string, args ...any) error {
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return fmt.Errorf("%s queued alert: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		err = fmt.Errorf("%s queued alert: no entry with id %d", what, id)
+	}
+	return err
+}
+
+// Device returns the stored device with this id.
+func (s *Store) Device(id string) (model.Device, bool, error) {
+	d, err := scanDevice(s.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Device{}, false, nil
+	}
+	if err != nil {
+		return model.Device{}, false, err
+	}
+	return d.Device, true, nil
+}

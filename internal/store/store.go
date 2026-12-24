@@ -420,33 +420,42 @@ func (s *Store) ActiveAlerts(deviceID string) ([]alert.Alert, error) {
 // SaveAlert inserts the alert and sets its ID when ID is 0, and updates it
 // otherwise. An update leaves the device and rule unchanged.
 func (s *Store) SaveAlert(a *alert.Alert) error {
+	id, err := saveAlert(s.db, *a)
+	if err != nil {
+		return err
+	}
+	a.ID = id
+	return nil
+}
+
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// saveAlert is SaveAlert on a database or a transaction. It returns the ID.
+func saveAlert(db execer, a alert.Alert) (int64, error) {
 	args := []any{a.Severity, a.State, a.Message, nullUint(&a.Value), a.OKStreak,
 		formatTime(a.OpenedAt), nullTime(a.ResolvedAt), nullTime(a.LastNotifiedAt)}
 	if a.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO alerts (severity, state, message, value, ok_streak,
+		res, err := db.Exec(`INSERT INTO alerts (severity, state, message, value, ok_streak,
 				opened_at, resolved_at, last_notified_at, device_id, rule_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(args, a.DeviceID, a.RuleID)...)
 		if err != nil {
-			return fmt.Errorf("insert alert: %w", err)
+			return 0, fmt.Errorf("insert alert: %w", err)
 		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		a.ID = id
-		return nil
+		return res.LastInsertId()
 	}
-	res, err := s.db.Exec(`UPDATE alerts SET severity = ?, state = ?, message = ?, value = ?, ok_streak = ?,
+	res, err := db.Exec(`UPDATE alerts SET severity = ?, state = ?, message = ?, value = ?, ok_streak = ?,
 			opened_at = ?, resolved_at = ?, last_notified_at = ?
 		WHERE id = ?`, append(args, a.ID)...)
 	if err != nil {
-		return fmt.Errorf("update alert: %w", err)
+		return 0, fmt.Errorf("update alert: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err == nil && n == 0 {
 		err = fmt.Errorf("update alert: no alert with id %d", a.ID)
 	}
-	return err
+	return a.ID, err
 }
 
 // RecordDelivery logs one attempt to send an alert over a channel.
