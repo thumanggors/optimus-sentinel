@@ -235,5 +235,45 @@ test("loading, and a lost connection", async () => {
 
 test("it is said what marking does", async () => {
   await open({ alerts: [] })
-  main().getByText(/tiga pembacaan normal berturut-turut/)
+  // Which alerts open again follows from the values in internal/alert and internal/scoring.
+  expect(document.querySelector(".about")!.textContent).toBe(
+    "Alert kritis yang terbuka diingatkan lagi setiap 24 jam, sampai ditandai sudah dilihat. Tanda itu tidak menyelesaikan masalahnya: " +
+      "alert selesai sendiri setelah tiga pembacaan normal berturut-turut. Alert yang sudah dilihat hanya terbuka lagi bila jumlah kesalahannya " +
+      "naik atau cadangan NVMe makin jauh di bawah ambang. Skor yang turun lagi atau suhu yang naik lagi tidak membukanya, tetapi " +
+      "saat baru menjadi kritis muncul alert baru.",
+  )
+})
+
+const driveRequests = (fetch: { mock: { calls: unknown[][] } }) => fetch.mock.calls.filter(([path]) => path === "/api/drives").length
+
+test("a drive missing from the list is looked for once more before it is called unknown", async () => {
+  const usual = api({ drives: [], alerts: [alert({ id: 2, device_id: "new" }), alert({ id: 1, device_id: "gone" })] })
+  let release!: (r: Response) => void
+  let asked = 0
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    if (path !== "/api/drives" || ++asked !== 2) return usual(path, init)
+    return new Promise<Response>((done) => (release = done))
+  })
+  vi.stubGlobal("fetch", fetch)
+  render(<App />)
+  await pass(0)
+  await pass(0)
+  expect(rows().map((r) => /Memuat nama drive|tidak dikenal/.exec(r.textContent!)?.[0])).toEqual(["Memuat nama drive", "Memuat nama drive"])
+  release(json(200, { drives: [drive({ id: "new" })] }))
+  await pass(0)
+  expect(rows()[0]!.textContent).toContain("Model new")
+  expect(rows()[1]!.textContent).toContain("Drive tidak dikenal")
+  await pass(0)
+  expect(driveRequests(fetch)).toBe(2) // not once more for each
+})
+
+test("a drive missing from an old list is not called unknown", async () => {
+  const sample = { drives: [drive({ id: "a" })], alerts: [alert({ id: 1 })] }
+  await open(sample)
+  const usual = api({ ...sample, alerts: [alert({ id: 2, device_id: "new" }), alert({ id: 1 })] })
+  answering("/api/drives", () => json(500, { error: "x" }), usual)
+  await pass(minute)
+  await pass(0)
+  expect(rows()[0]!.textContent).toContain("Nama drive tidak tersedia")
+  expect(rows()[1]!.textContent).toContain("Model a") // a name does not get old
 })

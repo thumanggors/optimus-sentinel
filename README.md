@@ -247,7 +247,7 @@ Di Windows, rahasia webhook hanya bisa dibuka oleh akun yang menyimpannya. Bila 
 
 ### Webhook
 
-Bagian ini untuk `once`. Pada `run`, webhook diatur di halaman Pengaturan dashboard atau lewat API, dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dikirim ke sana ikut dikirim. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
+Bagian ini untuk `once`. Pada `run`, webhook diatur di halaman Pengaturan dashboard atau lewat API, dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dicoba dikirim ikut dikirim, paling lambat setelah pembacaan drive berikutnya. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 

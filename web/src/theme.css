@@ -181,8 +181,9 @@ main {
   max-width: 88rem;
 }
 
+/* Only takes the focus when the page changes, there is nothing to operate. */
 main:focus-visible {
-  outline-offset: -4px;
+  outline: none;
 }
 
 .sidebar {

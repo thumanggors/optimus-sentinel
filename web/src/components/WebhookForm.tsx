@@ -5,12 +5,13 @@ import { secretProblem, urlProblem } from "../webhook"
 import { savingFailure } from "./StateView"
 import { StatusIcon } from "./Status"
 
-type Props = { webhook: Settings["webhook"]; onChanged(): void }
+// readAt is when webhook was read from the service.
+type Props = { webhook: Settings["webhook"]; readAt: Date; onChanged(): void }
 
 const unverified =
   "Keaslian service tidak bisa dipastikan, jadi URL dan rahasia tidak dikirim. Pastikan service Optimus Sentinel berjalan, lalu simpan lagi."
 
-export function WebhookForm({ webhook, onChanged }: Props) {
+export function WebhookForm({ webhook, readAt, onChanged }: Props) {
   const id = useId()
   // URL and secret stay in the fields and never get into the state of React. The
   // fields have no name, so that no form can put them into an address.
@@ -20,7 +21,7 @@ export function WebhookForm({ webhook, onChanged }: Props) {
   const [busy, setBusy] = useState<"save" | "off" | null>(null)
   const [problems, setProblems] = useState<{ url: string | null; secret: string | null }>({ url: null, secret: null })
   const [failure, setFailure] = useState<string | null>(null)
-  const [done, setDone] = useState<string | null>(null)
+  const [done, setDone] = useState<{ text: string; configured: boolean } | null>(null) // with what the service has since
 
   useEffect(() => {
     const fields = [url.current!, secret.current!]
@@ -32,7 +33,8 @@ export function WebhookForm({ webhook, onChanged }: Props) {
     }
   }, [])
 
-  // change sends a change of the webhook and tells how it went.
+  // change sends a change of the webhook and tells how it went. send returns why
+  // nothing was sent, or null.
   const change = async (kind: "save" | "off", send: () => Promise<string | null>, success: string) => {
     setBusy(kind)
     setDone(null)
@@ -46,24 +48,37 @@ export function WebhookForm({ webhook, onChanged }: Props) {
       if ((e as ApiError).status === 0) onChanged() // it may have been
     }
     setFailure(failed)
-    setDone(failed === null ? success : null)
+    setDone(failed === null ? { text: success, configured: kind === "save" } : null)
     setBusy(null)
     return failed === null
+  }
+
+  // read returns the values to send. It marks what is wrong with them, and returns
+  // null then, or when the page was left.
+  const read = () => {
+    if (!url.current || !secret.current) return null
+    const values = { webhook_url: url.current.value.trim(), webhook_secret: secret.current.value }
+    const found = { url: urlProblem(values.webhook_url), secret: secretProblem(values.webhook_secret) }
+    setProblems(found)
+    if (found.url === null && found.secret === null) return values
+    ;(found.url !== null ? url : secret).current!.focus()
+    return null
   }
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
     if (busy) return
-    const values = { webhook_url: url.current!.value.trim(), webhook_secret: secret.current!.value }
-    const found = { url: urlProblem(values.webhook_url), secret: secretProblem(values.webhook_secret) }
-    setProblems(found)
-    if (found.url !== null || found.secret !== null) {
+    if (read() === null) {
       setDone(null)
       setFailure(null)
-      return (found.url !== null ? url : secret).current!.focus()
+      return
     }
     const send = async () => {
       if (!(await serverVerified())) return unverified
+      // Not before the check, which can take a while: whoever leaves meanwhile has
+      // taken the values back.
+      const values = read()
+      if (values === null) return ""
       await call("PUT", "/api/settings", values)
       for (const field of [url, secret]) if (field.current) field.current.value = ""
       setVisible(false)
@@ -82,6 +97,17 @@ export function WebhookForm({ webhook, onChanged }: Props) {
     else focusNext.current?.current?.focus()
     focusNext.current = null
   }, [asking])
+  useEffect(() => {
+    if (done !== null && done.configured !== webhook.configured) setDone(null)
+    if (webhook.configured || !asking) return
+    // Turned off elsewhere, or here without an answer. The question must not come
+    // back when there is a webhook again.
+    setAsking(false)
+    if (busy !== null) return
+    setFailure(null)
+    setDone({ text: "Webhook sudah mati.", configured: false })
+    if (document.activeElement === document.body) focusNext.current = result // it was in the question
+  }, [readAt])
   const cancel = () => {
     if (busy) return
     setFailure(null)
@@ -94,7 +120,7 @@ export function WebhookForm({ webhook, onChanged }: Props) {
       await call("PUT", "/api/settings", { webhook_url: "" })
       return null
     }
-    if (!(await change("off", send, "Webhook dimatikan. URL dan rahasia yang tersimpan sudah dihapus."))) return
+    if (!(await change("off", send, "Webhook dimatikan. URL dan rahasia sudah dihapus dari pengaturan."))) return
     focusNext.current = result
     setAsking(false)
   }
@@ -152,7 +178,7 @@ export function WebhookForm({ webhook, onChanged }: Props) {
 
         <div className="notice">
           <p>Isi alert serta ID, model, dan nomor seri drive akan dikirim ke alamat ini.</p>
-          <p>Alert peringatan dan kritis yang masih terbuka dan belum pernah terkirim ikut dikirim, paling lambat setelah pembacaan drive berikutnya.</p>
+          <p>Alert peringatan dan kritis yang masih terbuka dan belum pernah dicoba dikirim ikut dikirim, paling lambat setelah pembacaan drive berikutnya.</p>
         </div>
         <div className="field">
           <button type="submit" aria-disabled={busy !== null}>
@@ -177,8 +203,9 @@ export function WebhookForm({ webhook, onChanged }: Props) {
         >
           <h3 id={`${id}-question`}>Matikan webhook?</h3>
           <p id={`${id}-loss`}>
-            Alert tidak lagi dikirim ke alamat itu. URL dan rahasia yang tersimpan dihapus dan tidak bisa dikembalikan dari sini, jadi keduanya harus
-            diisi ulang untuk menyalakannya lagi.
+            Alert tidak lagi dikirim ke alamat itu. URL dan rahasia dihapus dari pengaturan dan tidak bisa dikembalikan dari sini, jadi keduanya harus
+            diisi ulang untuk menyalakannya lagi. Paling banyak 5 cadangan config.json di folder data masih bisa berisi salinannya: terenkripsi di
+            Windows, dan hanya dilindungi izin file di Linux.
           </p>
           <div className="field">
             <button type="button" aria-disabled={busy !== null} onClick={turnOff}>
@@ -194,7 +221,7 @@ export function WebhookForm({ webhook, onChanged }: Props) {
         {failure}
       </p>
       <p ref={result} className="said" role="status" tabIndex={-1}>
-        {busy === null ? done : busy === "save" ? "Menyimpan webhook." : "Mematikan webhook."}
+        {busy === null ? done?.text : busy === "save" ? "Menyimpan webhook." : "Mematikan webhook."}
       </p>
     </>
   )

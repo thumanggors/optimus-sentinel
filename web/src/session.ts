@@ -46,11 +46,12 @@ export async function renew(): Promise<boolean> {
 
 // serverVerified reports whether something secret may be sent. The app gives a code
 // only after the service has proven to know the token, which another program on its
-// port cannot. A browser has no way to check, and there the answer is always yes.
+// port cannot. So the app is always asked: a session that start or renew is opening
+// says nothing. A browser has no way to check, and there the answer is always yes.
 export async function serverVerified(): Promise<boolean> {
   if (!window.sentinelCode) return true
   try {
-    return await renew()
+    return await renewWithApp()
   } catch {
     return false
   }

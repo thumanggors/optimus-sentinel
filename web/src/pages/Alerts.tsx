@@ -29,9 +29,14 @@ function Icon({ path }: { path: string }) {
   )
 }
 
+// The drives that were missing from the list, and the time of that list. Each is
+// looked for once more, as a new drive can have an alert before the list has it.
+type Asked = Map<string, Date>
+
 type Props = { filter: AlertFilter; drives: Poll<{ drives: Drive[] }> }
 
 export function Alerts({ filter, drives }: Props) {
+  const asked = useRef<Asked>(new Map())
   return (
     <>
       <div className="page-head">
@@ -39,7 +44,9 @@ export function Alerts({ filter, drives }: Props) {
       </div>
       <p className="about dim">
         Alert kritis yang terbuka diingatkan lagi setiap 24 jam, sampai ditandai sudah dilihat. Tanda itu tidak menyelesaikan masalahnya: alert selesai
-        sendiri setelah tiga pembacaan normal berturut-turut, dan terbuka lagi bila kondisinya memburuk.
+        sendiri setelah tiga pembacaan normal berturut-turut. Alert yang sudah dilihat hanya terbuka lagi bila jumlah kesalahannya naik atau cadangan
+        NVMe makin jauh di bawah ambang. Skor yang turun lagi atau suhu yang naik lagi tidak membukanya, tetapi saat baru menjadi kritis muncul alert
+        baru.
       </p>
       <div className="filters">
         <Filter
@@ -55,7 +62,7 @@ export function Alerts({ filter, drives }: Props) {
           href={(state) => alertsHref({ ...filter, state })}
         />
       </div>
-      <List key={alertsHref(filter)} filter={filter} drives={drives} />
+      <List key={alertsHref(filter)} filter={filter} drives={drives} asked={asked.current} />
     </>
   )
 }
@@ -80,7 +87,7 @@ function Filter<T extends string>({ name, options, chosen, href }: FilterProps<T
 
 type Answer = { alerts: Alert[]; older: "none" | "some" | "unknown" }
 
-function List({ filter, drives }: Props) {
+function List({ filter, drives, asked }: Props & { asked: Asked }) {
   const [all, setAll] = useState(false)
   const alerts = usePolling<Answer>(
     "alerts",
@@ -148,7 +155,7 @@ function List({ filter, drives }: Props) {
             </p>
             <ul ref={list} className="alerts">
               {alerts.map((a) => (
-                <Row key={a.id} alert={a} at={at!} drives={drives} onSettled={settled} />
+                <Row key={a.id} alert={a} at={at!} drives={drives} asked={asked} onSettled={settled} />
               ))}
             </ul>
             {older === "some" && (
@@ -174,10 +181,11 @@ type RowProps = {
   alert: Alert
   at: Date // of the list
   drives: Props["drives"]
+  asked: Asked
   onSettled(row: HTMLElement, text: string): void
 }
 
-function Row({ alert, at, drives, onSettled }: RowProps) {
+function Row({ alert, at, drives, asked, onSettled }: RowProps) {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // The list in which this alert was marked. A later one knows better: the alert may
@@ -225,7 +233,7 @@ function Row({ alert, at, drives, onSettled }: RowProps) {
           {alert.message}
         </p>
         <p>
-          <DriveName id={alert.device_id} drives={drives} />
+          <DriveName id={alert.device_id} drives={drives} asked={asked} />
         </p>
       </div>
       <dl>
@@ -247,10 +255,20 @@ function Row({ alert, at, drives, onSettled }: RowProps) {
   )
 }
 
-function DriveName({ id, drives }: { id: string; drives: Props["drives"] }) {
-  if (drives.data === null) return <span className="dim">{drives.error ? `Nama drive ${NA}` : "Memuat nama drive"}</span>
-  const drive = drives.data.drives.find((d) => d.id === id)
-  if (!drive) return <span className="dim">Drive tidak dikenal</span>
+function DriveName({ id, drives, asked }: { id: string; drives: Props["drives"]; asked: Asked }) {
+  const { data, error, at, reload } = drives
+  const drive = data?.drives.find((d) => d.id === id)
+  const missing = data !== null && error === null && !drive
+  useEffect(() => {
+    if (!missing || asked.has(id)) return
+    const running = [...asked.values()].includes(at!)
+    asked.set(id, at!)
+    if (!running) reload()
+  }, [missing, id])
+  if (!drive) {
+    const searching = data === null || !asked.has(id) || asked.get(id) === at
+    return <span className="dim">{error ? `Nama drive ${NA}` : searching ? "Memuat nama drive" : "Drive tidak dikenal"}</span>
+  }
   return <a href={driveHref(id)}>{modelText(drive.model)}</a>
 }
 

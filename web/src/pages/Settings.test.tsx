@@ -173,7 +173,7 @@ test("after saving both fields are empty and the page says that nothing can be s
   const fetch = await open()
   const hook = region("Webhook")
   within(hook).getByText("Isi alert serta ID, model, dan nomor seri drive akan dikirim ke alamat ini.")
-  within(hook).getByText(/masih terbuka dan belum pernah terkirim/)
+  within(hook).getByText(/masih terbuka dan belum pernah dicoba dikirim/)
   within(hook).getByText(/^Webhook mati/)
   expect(screen.queryByRole("button", { name: "Matikan webhook" })).toBeNull()
   type("URL webhook", url)
@@ -309,7 +309,8 @@ test("turning the webhook off has to be confirmed in the page", async () => {
   const fetch = await open({ webhook: { configured: true, error: null } })
   await click("Matikan webhook")
   const question = screen.getByRole("group", { name: "Matikan webhook?" })
-  expect(question.textContent).toContain("tidak bisa dikembalikan")
+  expect(question.textContent).toContain("dihapus dari pengaturan")
+  expect(question.textContent).toContain("Paling banyak 5 cadangan config.json")
   expect(document.activeElement).toBe(question)
   await click("Batal")
   expect(screen.queryByRole("group", { name: "Matikan webhook?" })).toBeNull()
@@ -325,7 +326,7 @@ test("turning the webhook off has to be confirmed in the page", async () => {
   expect(sent(fetch)).toEqual([{ webhook_url: "" }])
   expect(confirm).not.toHaveBeenCalled()
   within(region("Webhook")).getByText(/^Webhook mati\./)
-  expect(document.activeElement!.textContent).toContain("Webhook dimatikan.")
+  expect(document.activeElement!.textContent).toBe("Webhook dimatikan. URL dan rahasia sudah dihapus dari pengaturan.")
   expect(screen.queryByRole("button", { name: "Matikan webhook" })).toBeNull()
 })
 
@@ -364,4 +365,73 @@ test("a lost connection is visible, and the version is not taken for the current
   render(<App />)
   await pass(0)
   screen.getByText("Versi program: tidak tersedia")
+})
+
+test("the note about a saved interval goes away once the service has another one", async () => {
+  const usual = await open()
+  type(interval, "20")
+  await click("Simpan interval")
+  const note = () => within(region("Pembacaan drive")).queryByText(/^Tersimpan/)
+  await pass(minute)
+  expect(note()).not.toBeNull()
+  api({ drives: [], interval: 30 })
+  await pass(minute)
+  expect([note(), field(interval).value]).toEqual([null, "30"])
+
+  // Also when it never showed the saved one.
+  vi.stubGlobal("fetch", usual)
+  await pass(minute)
+  const back = api({ drives: [], interval: 20 })
+  refusing(back, () => json(200, {}))
+  type(interval, "45")
+  await click("Simpan interval")
+  expect([note(), field(interval).value]).toEqual([null, "20"])
+})
+
+test("the note about the webhook goes away once the service says otherwise", async () => {
+  await open()
+  type("URL webhook", url)
+  type("Rahasia", secret)
+  await click("Simpan webhook")
+  api({ drives: [] })
+  await pass(minute)
+  expect(screen.queryByText("Webhook tersimpan.")).toBeNull()
+})
+
+test("the question does not come back by itself after the webhook was turned off elsewhere", async () => {
+  const on = { drives: [], webhook: { configured: true, error: null } }
+  await open(on)
+  await click("Matikan webhook")
+  api({ drives: [] })
+  await pass(minute)
+  expect(screen.queryByRole("group", { name: "Matikan webhook?" })).toBeNull()
+  expect(document.activeElement!.textContent).toBe("Webhook sudah mati.")
+  api(on)
+  await pass(minute)
+  button("Matikan webhook")
+  expect(screen.queryByRole("group", { name: "Matikan webhook?" })).toBeNull()
+  expect(screen.queryByText("Webhook sudah mati.")).toBeNull()
+})
+
+test.each(["another page", "the tab"])("nothing is sent when %s was left during the check", async (left) => {
+  const usual = await open()
+  let answer!: (code: string) => void
+  window.sentinelCode = () => new Promise((done) => (answer = done))
+  const fetch = vi.fn((path: string, init?: RequestInit) =>
+    path === "/api/session" ? Promise.resolve(json(200, { session: "new" })) : usual(path, init),
+  )
+  vi.stubGlobal("fetch", fetch)
+  type("URL webhook", url)
+  type("Rahasia", secret)
+  await click("Simpan webhook")
+  await act(async () => {
+    if (left === "the tab") dispatchEvent(new Event("pagehide"))
+    else location.hash = "#/"
+    await vi.advanceTimersByTimeAsync(1)
+  })
+  answer("code")
+  await pass(1)
+  expect(fetch.mock.calls.some(([path]) => path === "/api/session")).toBe(true) // the check itself succeeded
+  expect(sent(fetch as unknown as Fetch)).toEqual([])
+  expect(screen.queryByText("Webhook tersimpan.")).toBeNull()
 })

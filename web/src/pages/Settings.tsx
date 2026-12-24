@@ -16,10 +16,10 @@ export function SettingsPage({ settings, status }: { settings: Poll<Settings>; s
         {(data) => (
           <div className="settings">
             <Section title="Pembacaan drive" className="panel">
-              <IntervalForm minutes={data.interval_minutes} onSaved={settings.reload} />
+              <IntervalForm minutes={data.interval_minutes} readAt={settings.at!} onSaved={settings.reload} />
             </Section>
             <Section title="Webhook" className="panel">
-              <WebhookForm webhook={data.webhook} onChanged={settings.reload} />
+              <WebhookForm webhook={data.webhook} readAt={settings.at!} onChanged={settings.reload} />
             </Section>
           </div>
         )}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { ApiError, call } from "./api"
-import { start } from "./session"
+import { serverVerified, start } from "./session"
 
 type Handler = (path: string, init: RequestInit) => Response | Promise<Response>
 
@@ -283,4 +283,62 @@ test.each([
   window.sentinelCode = async () => "code"
   serve(server("new"))
   expect(await call("GET", "/api/drives")).toEqual({ path: "/api/drives" })
+})
+
+test("in a browser there is nothing to check before a secret is sent", async () => {
+  const fetch = serve(server("new"))
+  expect(await serverVerified()).toBe(true)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+test("a code in the address does not stand in for the check by the app", async () => {
+  const exchange = pending<void>()
+  const answer = server("new")
+  serve(async (path, init) => {
+    if (path === "/api/session") await exchange.promise
+    return answer(path, init)
+  })
+  window.sentinelCode = vi.fn(() => Promise.reject(new Error("no")))
+  history.replaceState(null, "", "/#code=abc")
+  const started = start() // before the check
+  const got = serverVerified()
+  exchange.resolve()
+  await started
+  expect(await got).toBe(false)
+  expect(window.sentinelCode).toHaveBeenCalledTimes(1)
+})
+
+test("nor does one that arrives while the app is asked", async () => {
+  const code = pending<string>()
+  const exchange = pending<void>()
+  window.sentinelCode = vi.fn(() => code.promise)
+  const answer = server("new")
+  serve(async (path, init) => {
+    if (path === "/api/session") await exchange.promise
+    return answer(path, init)
+  })
+  const got = serverVerified()
+  await vi.waitFor(() => expect(window.sentinelCode).toHaveBeenCalled())
+  history.replaceState(null, "", "/#code=abc")
+  const started = start()
+  code.reject(new Error("no"))
+  await new Promise((done) => setTimeout(done, 10))
+  exchange.resolve()
+  await started
+  expect(await got).toBe(false)
+})
+
+test("a renewal under way is not taken for the check either", async () => {
+  sessionStorage.setItem("sentinel-session", "old")
+  const first = pending<string>()
+  const ask = vi.fn(() => Promise.reject(new Error("no")) as Promise<string>).mockImplementationOnce(() => first.promise)
+  window.sentinelCode = ask
+  serve(server("new"))
+  const waiting = call("GET", "/api/drives")
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
+  const got = serverVerified()
+  first.resolve("code")
+  await waiting
+  expect(await got).toBe(false)
+  expect(ask).toHaveBeenCalledTimes(2)
 })

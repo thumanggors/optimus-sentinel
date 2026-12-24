@@ -152,3 +152,32 @@ test("a lost connection is visible on both pages", async ({ page, server }) => {
   await expect(lost).toBeVisible()
   await noOverflow(page)
 })
+
+for (const [hash, title] of [
+  ["#/", "Ringkasan"],
+  ["#/temperature", "Suhu"],
+  ["#/alerts", "Riwayat alert"],
+  ["#/settings", "Pengaturan"],
+] as const) {
+  test(`the page takes the focus without a ring, its controls have one: ${title}`, async ({ page, server }) => {
+    await open(page, server, 1280, hash === "#/" ? "#/settings" : "#/", hash === "#/" ? "Pengaturan" : "Ringkasan")
+    await page.getByRole("navigation").getByRole("link", { name: title }).press("Enter")
+    await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible()
+    await expect(page.getByText(/^Memuat/)).toHaveCount(0)
+    const main = page.getByRole("main")
+    await expect(main).toBeFocused()
+    await expect(main).toHaveCSS("outline-style", "none")
+
+    const controls = await main.locator("a, button, input").count()
+    expect(controls).toBeGreaterThan(2)
+    for (let i = 0; i < controls; i++) {
+      await page.keyboard.press("Tab")
+      const ring = await page.evaluate(() => {
+        const e = document.activeElement!
+        const drawn = [getComputedStyle(e), getComputedStyle(e, "::after")] // a card has it on its link
+        return [e.closest("main") !== null && e.matches("a, button, input"), drawn.some((s) => s.outlineStyle === "solid" && s.outlineWidth === "2px")]
+      })
+      expect(ring, `control ${i}`).toEqual([true, true])
+    }
+  })
+}
