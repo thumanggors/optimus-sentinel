@@ -1,0 +1,278 @@
+package alert
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"optimus-sentinel/internal/scoring"
+)
+
+var t0 = time.Date(2026, 3, 10, 8, 30, 0, 0, time.UTC)
+
+func eq[T comparable](t *testing.T, got, want T) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// merge overwrites the alerts in old with those of the same rule in changed.
+func merge(old, changed []Alert) []Alert {
+	out := slices.Clone(old)
+	for _, c := range changed {
+		i := slices.IndexFunc(out, func(a Alert) bool { return a.RuleID == c.RuleID })
+		if i < 0 {
+			out = append(out, c)
+		} else {
+			out[i] = c
+		}
+	}
+	return out
+}
+
+func byRule(as []Alert, rule string) Alert {
+	for _, a := range as {
+		if a.RuleID == rule {
+			return a
+		}
+	}
+	return Alert{}
+}
+
+func rules(as []Alert) string {
+	var out []string
+	for _, a := range as {
+		out = append(out, a.RuleID)
+	}
+	return strings.Join(out, " ")
+}
+
+func in(at time.Time, rs ...scoring.Reason) EvalInput {
+	score := 70
+	return EvalInput{DeviceID: "d", Now: at, Assessment: scoring.Assessment{Score: &score, Reasons: rs}}
+}
+
+func pending(v uint64) scoring.Reason {
+	return scoring.Reason{RuleID: "pending", Value: v, Penalty: 20}
+}
+
+func smartFailed() scoring.Reason {
+	limit := 10
+	return scoring.Reason{RuleID: "smart_failed", Cap: &limit, Message: "Drive melaporkan status SMART gagal"}
+}
+
+func withScore(at time.Time, score int) EvalInput {
+	x := in(at)
+	x.Assessment.Score = &score
+	return x
+}
+
+func TestDedupAndEscalation(t *testing.T) {
+	a, n := Evaluate(nil, in(t0, pending(8)))
+	eq(t, len(n), 1)
+	a, n = Evaluate(a, in(t0.Add(time.Hour), pending(8)))
+	eq(t, len(n), 0)
+	a[0].State = "acknowledged"
+	a, n = Evaluate(a, in(t0.Add(2*time.Hour), pending(9)))
+	eq(t, len(n), 1)
+	eq(t, a[0].State, State("open"))
+}
+
+func TestOscillatingValueDoesNotRenotify(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, pending(9)))
+	a, n := Evaluate(a, in(t0.Add(time.Hour), pending(3)))
+	eq(t, len(n), 0)
+	eq(t, a[0].Value, uint64(9))
+	_, n = Evaluate(a, in(t0.Add(2*time.Hour), pending(9)))
+	eq(t, len(n), 0)
+}
+
+func TestNewAlertFields(t *testing.T) {
+	r := pending(8)
+	r.Message = "Sektor pending: 8"
+	a, n := Evaluate(nil, in(t0, r))
+	want := Alert{DeviceID: "d", RuleID: "pending", Severity: Warning, State: "open",
+		Message: "Sektor pending: 8", Value: 8, OpenedAt: t0, LastNotifiedAt: t0}
+	eq(t, a[0], want)
+	eq(t, n[0], want)
+}
+
+func TestSeverityByRule(t *testing.T) {
+	for rule, want := range map[string]Severity{
+		"temp_critical": Critical, "temp_warning": Warning, "offline_uncorrectable": Warning,
+		"media_errors_rising": Warning, "realloc_rising": Warning, "pending_rising": Warning,
+		"reported_uncorrect_rising": Warning, "crc_rising": Warning,
+		"wear_used": 0, "spare_low": 0, "media_errors": 0, "realloc": 0, "reported_uncorrect": 0,
+	} {
+		a, _ := Evaluate(nil, in(t0, scoring.Reason{RuleID: rule, Penalty: 10, Value: 1}))
+		if got := byRule(a, rule).Severity; got != want {
+			t.Errorf("%s: severity %d, want %d", rule, got, want)
+		}
+	}
+	a, _ := Evaluate(nil, in(t0, smartFailed()))
+	eq(t, byRule(a, "smart_failed").Severity, Critical)
+}
+
+func TestScoreRules(t *testing.T) {
+	for score, want := range map[int]string{65: "", 64: "score_low", 40: "score_low", 39: "score_critical"} {
+		a, _ := Evaluate(nil, withScore(t0, score))
+		if got := rules(a); got != want {
+			t.Errorf("score %d: rules %q, want %q", score, got, want)
+		}
+	}
+	a, _ := Evaluate(nil, withScore(t0, 39))
+	eq(t, a[0].Severity, Critical)
+	// A recovering score is not a growing value.
+	a, _ = Evaluate(nil, withScore(t0, 45))
+	_, n := Evaluate(a, withScore(t0.Add(time.Hour), 60))
+	eq(t, len(n), 0)
+}
+
+func TestResolveNeedsThreeGoodSamples(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, pending(8)))
+	for i := 1; i <= 2; i++ {
+		a, _ = Evaluate(a, in(t0))
+		eq(t, a[0].State, State("open"))
+		eq(t, a[0].OKStreak, i)
+	}
+	a, n := Evaluate(a, in(t0.Add(time.Hour)))
+	eq(t, a[0].State, State("resolved"))
+	eq(t, a[0].ResolvedAt, t0.Add(time.Hour))
+	eq(t, len(n), 0)
+}
+
+func TestReturningConditionResetsStreak(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, pending(8)))
+	a, _ = Evaluate(a, in(t0))
+	a, _ = Evaluate(a, in(t0))
+	a, n := Evaluate(a, in(t0, pending(8)))
+	eq(t, a[0].OKStreak, 0)
+	eq(t, len(n), 0)
+}
+
+func TestUntrustedSamplesDoNotCount(t *testing.T) {
+	for name, spoil := range map[string]func(*EvalInput){
+		"nil score":   func(x *EvalInput) { x.Assessment.Score = nil },
+		"stale":       func(x *EvalInput) { x.Assessment.Stale = true },
+		"failed read": func(x *EvalInput) { x.FailedReads = 1 },
+	} {
+		a, _ := Evaluate(nil, in(t0, pending(8)))
+		a, _ = Evaluate(a, in(t0))
+		for range 5 {
+			x := in(t0)
+			spoil(&x)
+			a, _ = Evaluate(a, x)
+		}
+		if a[0].State != "open" || a[0].OKStreak != 1 {
+			t.Errorf("%s: state %s, streak %d", name, a[0].State, a[0].OKStreak)
+		}
+	}
+}
+
+func TestUnreadableDoesNotResolve(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, pending(8)))
+	for i := 0; i < 5; i++ {
+		x := in(t0)
+		x.Assessment.Stale, x.FailedReads = true, 3
+		changed, _ := Evaluate(a, x)
+		a = merge(a, changed)
+	}
+	eq(t, byRule(a, "pending").State, State("open"))
+	eq(t, byRule(a, "unreadable").Severity, Warning)
+}
+
+func TestUnreadableLifecycle(t *testing.T) {
+	failed := func(n int) EvalInput {
+		x := in(t0)
+		x.Assessment.Score, x.Assessment.Stale, x.FailedReads = nil, true, n
+		return x
+	}
+	a, _ := Evaluate(nil, failed(2))
+	eq(t, len(a), 0)
+	a, n := Evaluate(a, failed(3))
+	eq(t, len(n), 1)
+	a, n = Evaluate(a, failed(4))
+	eq(t, len(n), 0)
+
+	a, _ = Evaluate(a, failed(0))
+	a, _ = Evaluate(a, failed(1))
+	eq(t, a[0].OKStreak, 1)
+	a, _ = Evaluate(a, failed(0))
+	a, _ = Evaluate(a, failed(0))
+	eq(t, a[0].State, State("resolved"))
+}
+
+func TestCriticalReminderAfter24h(t *testing.T) {
+	a, n := Evaluate(nil, in(t0, smartFailed()))
+	eq(t, len(n), 1)
+	a, n = Evaluate(a, in(t0.Add(23*time.Hour), smartFailed()))
+	eq(t, len(n), 0)
+	a, n = Evaluate(a, in(t0.Add(24*time.Hour), smartFailed()))
+	eq(t, len(n), 1)
+	eq(t, a[0].LastNotifiedAt, t0.Add(24*time.Hour))
+	eq(t, n[0].LastNotifiedAt, t0.Add(24*time.Hour))
+
+	a[0].State = "acknowledged"
+	a, n = Evaluate(a, in(t0.Add(72*time.Hour), smartFailed()))
+	eq(t, len(n), 0)
+	eq(t, a[0].State, State("acknowledged"))
+}
+
+func TestNoReminderWhileRecoveringOrForWarning(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, smartFailed()))
+	_, n := Evaluate(a, in(t0.Add(48*time.Hour)))
+	eq(t, len(n), 0)
+	a, _ = Evaluate(nil, in(t0, pending(8)))
+	_, n = Evaluate(a, in(t0.Add(48*time.Hour), pending(8)))
+	eq(t, len(n), 0)
+}
+
+func TestResolvedIsNotRevived(t *testing.T) {
+	old := Alert{ID: 7, DeviceID: "d", RuleID: "pending", Severity: Warning, State: "resolved", Value: 8}
+	a, n := Evaluate([]Alert{old}, in(t0, pending(8)))
+	eq(t, len(a), 1)
+	eq(t, a[0].ID, int64(0))
+	eq(t, len(n), 1)
+}
+
+func TestInfoAlerts(t *testing.T) {
+	x := in(t0)
+	x.NewDevice, x.FirmwareChanged = true, true
+	a, n := Evaluate(nil, x)
+	eq(t, rules(a), "device_new firmware_changed")
+	eq(t, rules(n), "device_new firmware_changed")
+	for _, al := range a {
+		eq(t, al.Severity, Info)
+		eq(t, al.State, State("resolved"))
+		eq(t, al.ResolvedAt, t0)
+		eq(t, al.LastNotifiedAt, t0)
+	}
+}
+
+func TestInputUntouchedAndOrderStable(t *testing.T) {
+	active := []Alert{{ID: 1, DeviceID: "d", RuleID: "pending", Severity: Warning, State: "open", Value: 1}}
+	before := slices.Clone(active)
+	x := in(t0, smartFailed(), pending(5), scoring.Reason{RuleID: "temp_warning", Value: 55})
+	x.Assessment.Score, x.FailedReads, x.NewDevice = new(int), 3, true
+	for range 20 {
+		a, n := Evaluate(active, x)
+		eq(t, rules(a), "pending score_critical smart_failed temp_warning unreadable device_new")
+		eq(t, rules(n), rules(a))
+	}
+	eq(t, active[0], before[0])
+}
+
+func TestMessages(t *testing.T) {
+	x := withScore(t0, 10)
+	x.FailedReads, x.NewDevice, x.FirmwareChanged = 3, true, true
+	a, _ := Evaluate(nil, x)
+	y := withScore(t0, 50)
+	b, _ := Evaluate(nil, y)
+	for _, al := range append(a, b...) {
+		if al.Message == "" || strings.Contains(al.Message, "\u2014") || strings.Contains(strings.ToLower(al.Message), "aman") {
+			t.Errorf("%s: bad message %q", al.RuleID, al.Message)
+		}
+	}
+}
