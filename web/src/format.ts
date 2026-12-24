@@ -9,6 +9,7 @@ const timeOfDay = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-
 const exactTime = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 const day = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" })
 const month = new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" })
+const withYear = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
 const dayAndTime = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 
 export function count(v: number | null): string {
@@ -65,6 +66,10 @@ export function dateText(at: Date): string {
 
 export function dateAndTime(at: Date): string {
   return dayAndTime.format(at)
+}
+
+export function dateWithYear(at: Date): string {
+  return withYear.format(at)
 }
 
 export function timeText(at: Date): string {

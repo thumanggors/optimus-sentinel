@@ -32,6 +32,18 @@ export function StateView<T>({ poll, loading, empty, notice = true, children }: 
 
 const ended = "Sesi berakhir. Buka lagi lewat aplikasi Optimus Sentinel, atau jalankan sentinel open."
 
+export function failureText(error: ApiError): string {
+  return error.status === 401 ? ended : error.message
+}
+
+// savingFailure is failureText for a request that may have been carried out all the
+// same when there was no answer.
+export function savingFailure(error: ApiError): string {
+  return error.status === 0
+    ? "Service tidak menjawab, jadi belum pasti pengaturan tersimpan. Periksa lagi setelah service terhubung."
+    : failureText(error)
+}
+
 export function Loading({ text }: { text: string }) {
   return (
     <div className="state">
@@ -62,7 +74,7 @@ function Failure({ error, reload }: { error: ApiError; reload(): void }) {
   return (
     <div className="state">
       <div role="status">
-        <p>{canRetry ? error.message : ended}</p>
+        <p>{failureText(error)}</p>
         {error.status === 0 && <p className="dim">Pastikan service berjalan. Halaman ini mencoba lagi setiap menit.</p>}
         {asked && <p>Mencoba lagi.</p>}
         {canRetry && !asked && failedAgain && <p>Masih gagal, dicoba pukul {clockWithSeconds(failedAgain)}.</p>}

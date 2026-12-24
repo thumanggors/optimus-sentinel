@@ -374,3 +374,13 @@ test.each([
   await open({ drives: [drive({ id: "a", last_read_at: minutesAgo(age) })], interval })
   expect(screen.queryByText(/Lebih lama dari/) !== null).toBe(warned)
 })
+
+test.each([
+  [2, 0, "#/alerts?state=open"],
+  [0, 3, "#/alerts?state=acknowledged"],
+  [2, 3, "#/alerts"], // the filter takes one state only
+  [0, 0, "#/alerts"],
+])("%d open and %d acknowledged alerts link to %s", async (opened, acknowledged, href) => {
+  await open({ drives: [], open: opened, acknowledged })
+  expect(screen.getByRole("link", { name: /alert aktif/ }).getAttribute("href")).toBe(href)
+})

@@ -3,11 +3,13 @@ import type { Drive, Settings, Status } from "./api"
 import { Loading } from "./components/StateView"
 import { Sidebar } from "./components/Sidebar"
 import { Interval } from "./components/Status"
+import { Alerts } from "./pages/Alerts"
 import { DrivePage } from "./pages/Drive"
 import { Overview } from "./pages/Overview"
+import { SettingsPage } from "./pages/Settings"
 import { Temperature } from "./pages/Temperature"
 import { pollEvery, usePoll } from "./poll"
-import { parseRoute, type Route } from "./route"
+import { driveHref, parseRoute, type Route } from "./route"
 import { start } from "./session"
 
 const isCode = (hash: string) => hash.startsWith("#code=")
@@ -53,15 +55,17 @@ function Dashboard({ route }: { route: Route }) {
   const interval = settings.data?.interval_minutes ?? null
   const reload = () => [drives, settings, status].forEach((poll) => poll.reload())
 
-  // A new page starts at its top, also for the keyboard and for screen readers.
+  // A new page starts at its top, also for the keyboard and for screen readers. A
+  // filter does not make a new page.
   const main = useRef<HTMLElement>(null)
-  const shown = useRef(route)
+  const place = route.page === "drive" ? driveHref(route.id) : route.page
+  const shown = useRef(place)
   useEffect(() => {
-    if (shown.current === route) return
-    shown.current = route
+    if (shown.current === place) return
+    shown.current = place
     main.current!.focus({ preventScroll: true })
     document.documentElement.scrollTop = 0
-  }, [route])
+  }, [place])
 
   return (
     <div className="app">
@@ -86,9 +90,9 @@ function Dashboard({ route }: { route: Route }) {
       case "temperature":
         return <Temperature drives={{ ...drives, reload }} intervalMinutes={interval} />
       case "alerts":
-        return <Placeholder title="Riwayat alert" />
+        return <Alerts filter={route} drives={{ ...drives, reload }} />
       case "settings":
-        return <Placeholder title="Pengaturan" />
+        return <SettingsPage settings={{ ...settings, reload }} status={status} />
       case "missing":
         return (
           <>
@@ -100,14 +104,4 @@ function Dashboard({ route }: { route: Route }) {
         )
     }
   }
-}
-
-// Until the page is built.
-function Placeholder({ title }: { title: string }) {
-  return (
-    <>
-      <h1>{title}</h1>
-      <p>Halaman ini belum tersedia di versi ini.</p>
-    </>
-  )
 }

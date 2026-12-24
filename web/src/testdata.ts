@@ -1,5 +1,5 @@
 import { vi } from "vitest"
-import type { Alert, Device, Drive, DriveDetail, Metrics, Point, TemperatureLimits } from "./api"
+import type { Alert, Device, Drive, DriveDetail, Metrics, Point, Settings, TemperatureLimits } from "./api"
 
 const noMetrics: Metrics = {
   temperature_c: null,
@@ -84,6 +84,20 @@ export const limits = (warn_c: number, isDefault = false): TemperatureLimits => 
   crit_default: isDefault,
 })
 
+export function alert(x: Partial<Alert> & { id: number }): Alert {
+  return {
+    device_id: "a",
+    rule_id: "pending",
+    severity: "warning",
+    state: "open",
+    message: `Alert ${x.id}`,
+    opened_at: "2026-12-20T03:00:00Z",
+    resolved_at: null,
+    last_notified_at: "2026-12-20T03:00:00Z",
+    ...x,
+  }
+}
+
 export type Sample = {
   drives: Drive[]
   metrics?: Record<string, Partial<Metrics> | null>
@@ -92,14 +106,19 @@ export type Sample = {
   histories?: Record<string, Point[]>
   open?: number
   acknowledged?: number
+  alerts?: Alert[] // the newest first, instead of the two numbers
+  webhook?: Settings["webhook"]
   interval?: number | null // null = the settings cannot be read
 }
 
-// service answers as the real one would with the sample.
+// service answers as the real one would with the sample. It keeps what is saved.
 export function service(sample: Sample) {
+  let stored = sample.alerts
+  let interval = sample.interval === undefined ? 15 : sample.interval
+  let webhook = sample.webhook ?? { configured: false, error: null }
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
   const alerts = (n = 0) => Array.from({ length: n }, (_, id) => ({ id }) as Alert)
-  return async (path: string): Promise<Response> => {
+  return async (path: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(path, "http://127.0.0.1")
     const [, id, part] = /^\/api\/drives\/([^/]+)(\/history|\/rating)?$/.exec(url.pathname) ?? []
     if (id !== undefined) {
@@ -111,17 +130,34 @@ export function service(sample: Sample) {
       const { device, ...rest } = sample.details?.[found.id] ?? {}
       return json(200, { ...usual, ...rest, device: { ...usual.device, ...device } })
     }
+    const marked = /^\/api\/alerts\/(\d+)\/ack$/.exec(url.pathname)?.[1]
+    if (marked !== undefined) {
+      const found = stored?.find((a) => a.id === Number(marked))
+      if (!found) return json(404, { error: "alert tidak ditemukan" })
+      if (found.state !== "open") return json(409, { error: "alert tidak berstatus open" })
+      stored = stored!.map((a) => (a === found ? { ...a, state: "acknowledged" } : a))
+      return json(200, { id: found.id, state: "acknowledged" })
+    }
     switch (url.pathname) {
       case "/api/drives":
         return json(200, { drives: sample.drives })
       case "/api/alerts": {
+        if (stored) {
+          const wanted = (["severity", "state"] as const).map((name) => [name, url.searchParams.get(name)] as const)
+          const found = stored.filter((a) => wanted.every(([name, value]) => value === null || a[name] === value))
+          return json(200, { alerts: found.slice(0, Number(url.searchParams.get("limit") ?? 100)) })
+        }
         const n = url.searchParams.get("state") === "open" ? sample.open : sample.acknowledged
         return json(200, { alerts: alerts(n).slice(0, Number(url.searchParams.get("limit"))) })
       }
       case "/api/settings":
-        return sample.interval === null
-          ? json(500, { error: "config rusak" })
-          : json(200, { interval_minutes: sample.interval ?? 15, webhook: { configured: false, error: null } })
+        if (interval === null) return json(500, { error: "config rusak" })
+        if (init?.method === "PUT") {
+          const body = JSON.parse(init.body as string) as { interval_minutes?: number; webhook_url?: string }
+          interval = body.interval_minutes ?? interval
+          if (body.webhook_url !== undefined) webhook = { configured: body.webhook_url !== "", error: null }
+        }
+        return json(200, { interval_minutes: interval, webhook })
       case "/api/status":
         return json(200, { version: "1.2.3", started_at: "2026-12-24T00:00:00Z" })
     }
@@ -132,7 +168,7 @@ export function service(sample: Sample) {
 // api puts the service in place of fetch.
 export function api(sample: Sample) {
   const answer = service(sample)
-  const fetch = vi.fn((path: string, _?: RequestInit) => answer(path))
+  const fetch = vi.fn((path: string, init?: RequestInit) => answer(path, init))
   vi.stubGlobal("fetch", fetch)
   return fetch
 }

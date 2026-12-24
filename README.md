@@ -178,6 +178,8 @@ Program bisa menghindarinya dengan membuka sesi. Token tidak ikut dikirim, dan s
 
 Bukti adalah HMAC-SHA256 dengan kunci berupa teks token, atas teks `peran\nport\nc\ns` (`\n` adalah satu baris baru), ditulis dalam base64url tanpa padding. Semua sesi berakhir setelah 12 jam atau saat service berhenti.
 
+**Keterbatasan dashboard di tab browser biasa:** browser tidak bisa memeriksa siapa yang menjawab di port itu. Bila service mati, program lain di komputer yang sama bisa mengambil port-nya dan menampilkan data palsu di tab dashboard. Program itu juga bisa menerima kunci sesi yang masih dikirim tab tersebut, dan sesi yang dibuka browser itu sesudahnya. Hal yang sama berlaku untuk URL dan rahasia webhook yang disimpan lewat tab itu. Token tidak ikut bocor, karena tidak pernah diberikan ke browser. Pastikan service berjalan sebelum memakai dashboard, terutama sebelum menyimpan webhook. Aplikasi desktop dirancang untuk memeriksa service lebih dulu, tetapi belum tersedia.
+
 Bila `api.token` dihapus, service membuat token baru saat dijalankan ulang, tetapi di Windows akun `--user` tidak lagi punya akses. Jalankan `uninstall`, lalu `install` dengan `--use-existing-data`.
 
 ## Pemakaian
@@ -245,7 +247,7 @@ Di Windows, rahasia webhook hanya bisa dibuka oleh akun yang menyimpannya. Bila 
 
 ### Webhook
 
-Bagian ini untuk `once`. Pada `run`, webhook diatur lewat API dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dikirim ke sana ikut dikirim. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
+Bagian ini untuk `once`. Pada `run`, webhook diatur di halaman Pengaturan dashboard atau lewat API, dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dikirim ke sana ikut dikirim. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 

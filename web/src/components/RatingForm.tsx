@@ -33,9 +33,9 @@ export function RatingForm({ id, rating, onSaved }: Props) {
   }
 
   return (
-    <form className="rating" onSubmit={save} noValidate>
+    <form className="form" onSubmit={save} noValidate>
       <label htmlFor={field}>Rating TBW (TB)</label>
-      <div className="rating-field">
+      <div className="field">
         <input
           id={field}
           type="text"

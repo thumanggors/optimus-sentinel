@@ -9,7 +9,7 @@ import { DetailsMark, ReadingMarks, StatusIcon, StatusLabel } from "../component
 import { useDetails } from "../details"
 import { byRisk, bytes, confidenceText, count, counterLabels, lowest, modelText, NA, temperature } from "../format"
 import { type Poll, pollEvery, usePoll } from "../poll"
-import { driveHref } from "../route"
+import { type AlertFilter, alertsHref, driveHref } from "../route"
 
 const alertLimit = 500 // the most that the API gives
 
@@ -55,18 +55,23 @@ function AlertPill({ open, seen }: { open: Poll<AlertList>; seen: Poll<AlertList
 
   let label = failed ? `Jumlah alert ${NA}` : "Memuat alert"
   let active = 0
+  let state: AlertFilter["state"] = null // the API takes one, so none for a mix
   if (open.data !== null && seen.data !== null) {
     active = open.data.alerts.length + seen.data.alerts.length
     const more = open.data.alerts.length >= alertLimit || seen.data.alerts.length >= alertLimit
     label = active === 0 ? "Tidak ada alert aktif" : `${count(active)}${more ? "+" : ""} alert aktif`
     if (failed) label += ", data lama"
+    if (active > 0 && !failed) {
+      if (seen.data.alerts.length === 0) state = "open"
+      if (open.data.alerts.length === 0) state = "acknowledged"
+    }
   } else if (failed && (open.data ?? seen.data)?.alerts.length) {
     const known = open.data === null ? seen : open
     active = known.data!.alerts.length
     label = `Sedikitnya ${count(active)} alert aktif${known.error ? ", data lama" : ""}`
   }
   return (
-    <a className="pill" href="#/alerts">
+    <a className="pill" href={alertsHref({ severity: null, state })}>
       {active > 0 && <StatusIcon status="attention" />}
       <span>{label}</span>
     </a>
