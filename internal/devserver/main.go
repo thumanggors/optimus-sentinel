@@ -62,7 +62,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	defer func() {
+		if ctx.Err() != nil {
+			err = nil // being stopped while starting is no failure
+		}
+		err = errors.Join(err, os.RemoveAll(dir))
+	}()
 	token, err := api.EnsureToken(dir)
 	if err != nil {
 		return err
@@ -76,13 +81,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	if err := config.Save(dir, c); err != nil {
 		return err
 	}
-	db, err := store.Open(filepath.Join(dir, "sentinel.db"))
+	dbPath := filepath.Join(dir, "sentinel.db")
+	db, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	if !*empty {
-		if err := seed(db, time.Now()); err != nil {
+		if err := seed(ctx, db, dbPath, time.Now()); err != nil {
 			return err
 		}
 	}

@@ -1,3 +1,5 @@
+import { request, usualLimit, within } from "./request"
+
 // The session key is kept per tab, so that reloading the page does not end it.
 const storageKey = "sentinel-session"
 
@@ -12,6 +14,8 @@ export function sessionKey(): string | null {
   return sessionStorage.getItem(storageKey)
 }
 
+let starting: Promise<boolean> | null = null // the exchange of start, while it runs
+
 // start exchanges the code in the address, if there is one, for a session. The
 // session before it is kept when that fails: it may still be valid.
 export async function start(): Promise<void> {
@@ -19,40 +23,64 @@ export async function start(): Promise<void> {
   if (code === null) return
   // Before anything else, so that the code is neither seen nor kept in the history.
   history.replaceState(null, "", location.pathname + location.search)
-  await exchange(code)
+  const exchanged = exchange(code)
+  starting = exchanged
+  try {
+    await exchanged
+  } catch {
+    // The next call finds out whether the service can be reached.
+  } finally {
+    if (starting === exchanged) starting = null
+  }
 }
 
 let renewing: Promise<boolean> | null = null
 
-// renew opens a new session with a code from the desktop app. In a browser there is
-// none. Calls made while it runs share its result.
+// renew opens a new session with a code from the desktop app, or waits for the one
+// that start is opening. In a browser there is no app. Calls made while it runs
+// share its result. It throws an ApiError if the connection was lost.
 export async function renew(): Promise<boolean> {
   renewing ??= renewOnce().finally(() => (renewing = null))
   return renewing
 }
 
 async function renewOnce(): Promise<boolean> {
-  if (!window.sentinelCode) return false
-  try {
-    return await exchange(await window.sentinelCode())
-  } catch {
-    return false
+  let lost: unknown = null
+  // start may have begun while the app was asked.
+  for (const attempt of [() => starting, renewWithApp, () => starting]) {
+    try {
+      if (await attempt()) return true
+    } catch (error) {
+      lost = error
+    }
   }
+  if (lost !== null) throw lost
+  return false
+}
+
+async function renewWithApp(): Promise<boolean> {
+  const ask = window.sentinelCode
+  if (!ask) return false
+  const code = await within(usualLimit, async () => {
+    try {
+      return await ask()
+    } catch {
+      return null
+    }
+  })
+  return code !== null && exchange(code)
 }
 
 async function exchange(code: string): Promise<boolean> {
+  const { status, text } = await request("POST", "/api/session", null, { code }, usualLimit)
+  if (status !== 200) return false
+  let session: unknown
   try {
-    const response = await fetch("/api/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-    })
-    if (!response.ok) return false
-    const { session } = (await response.json()) as { session?: unknown }
-    if (typeof session !== "string" || session === "") return false
-    sessionStorage.setItem(storageKey, session)
-    return true
+    session = (JSON.parse(text) as { session?: unknown } | null)?.session
   } catch {
     return false
   }
+  if (typeof session !== "string" || session === "") return false
+  sessionStorage.setItem(storageKey, session)
+  return true
 }

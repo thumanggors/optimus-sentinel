@@ -27,6 +27,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   delete window.sentinelCode
   vi.unstubAllGlobals()
 })
@@ -144,4 +145,142 @@ test("an answer that is no JSON is an ApiError", async () => {
   await expect(call("GET", "/api/drives")).rejects.toBeInstanceOf(ApiError)
   serve(() => new Response("<html>", { status: 502 }))
   await expect(call("GET", "/api/drives")).rejects.toMatchObject({ status: 502 })
+})
+
+test("a renewal that fails is shared, and does not keep a later one from working", async () => {
+  sessionStorage.setItem("sentinel-session", "old")
+  window.sentinelCode = vi.fn(() => Promise.reject(new Error("no")))
+  serve(server("new"))
+  const got = await Promise.allSettled([call("GET", "/api/drives"), call("GET", "/api/alerts")])
+  expect(got.map((r) => r.status === "rejected" && r.reason.status)).toEqual([401, 401])
+  expect(window.sentinelCode).toHaveBeenCalledTimes(1)
+
+  window.sentinelCode = vi.fn(async () => "code")
+  expect(await call("GET", "/api/drives")).toEqual({ path: "/api/drives" })
+})
+
+// A promise to be settled by the test.
+function pending<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((yes, no) => ([resolve, reject] = [yes, no]))
+  return { promise, resolve, reject }
+}
+
+test("start during a renewal that then fails", async () => {
+  sessionStorage.setItem("sentinel-session", "old")
+  const code = pending<string>()
+  window.sentinelCode = vi.fn(() => code.promise)
+  serve(server("new"))
+  const waiting = call("GET", "/api/drives")
+  await vi.waitFor(() => expect(window.sentinelCode).toHaveBeenCalled())
+  history.replaceState(null, "", "/#code=abc")
+  await start()
+  code.reject(new Error("no"))
+  expect(await waiting).toEqual({ path: "/api/drives" })
+})
+
+test("start still under way when the renewal fails", async () => {
+  sessionStorage.setItem("sentinel-session", "old")
+  const code = pending<string>()
+  const exchange = pending<void>()
+  window.sentinelCode = vi.fn(() => code.promise)
+  const answer = server("new")
+  serve(async (path, init) => {
+    if (path === "/api/session") await exchange.promise
+    return answer(path, init)
+  })
+  const waiting = call("GET", "/api/drives").catch((e: unknown) => e)
+  await vi.waitFor(() => expect(window.sentinelCode).toHaveBeenCalled())
+  history.replaceState(null, "", "/#code=abc")
+  const started = start()
+  code.reject(new Error("no"))
+  await new Promise((done) => setTimeout(done, 10))
+  exchange.resolve()
+  await started
+  expect(await waiting).toEqual({ path: "/api/drives" })
+})
+
+test("a 401 while start is under way waits for its session", async () => {
+  sessionStorage.setItem("sentinel-session", "old")
+  const exchange = pending<void>()
+  const answer = server("new")
+  serve(async (path, init) => {
+    if (path === "/api/session") await exchange.promise
+    return answer(path, init)
+  })
+  history.replaceState(null, "", "/#code=abc")
+  const started = start()
+  const waiting = call("GET", "/api/drives").catch((e: unknown) => e)
+  await new Promise((done) => setTimeout(done, 10))
+  exchange.resolve()
+  await started
+  expect(await waiting).toEqual({ path: "/api/drives" })
+})
+
+test("a connection lost during the renewal is no ended session", async () => {
+  window.sentinelCode = async () => "code"
+  serve((path) => (path === "/api/session" ? Promise.reject(new TypeError("Failed to fetch")) : json(401, { error: "x" })))
+  await expect(call("GET", "/api/drives")).rejects.toMatchObject({ status: 0 })
+  serve(server("new"))
+  expect(await call("GET", "/api/drives")).toEqual({ path: "/api/drives" })
+})
+
+// outcome records what became of a promise, without waiting for it.
+function outcome(promise: Promise<unknown>) {
+  const o: { settled: boolean; value?: unknown } = { settled: false }
+  const set = (value: unknown) => Object.assign(o, { settled: true, value })
+  promise.then(set, set)
+  return o
+}
+
+const endless = () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("{")) }))
+
+test.each([
+  ["no answer", "/api/drives", 10_000, () => new Promise<Response>(() => {})],
+  ["endless body", "/api/drives", 10_000, endless],
+  ["no answer to a history request", "/api/drives/1/history?range=30d", 60_000, () => new Promise<Response>(() => {})],
+  ["endless history", "/api/drives/1/history?range=30d", 60_000, endless],
+])("a request has a time limit: %s", async (_, path, limit, answer) => {
+  vi.useFakeTimers()
+  const fetch = serve(answer)
+  const got = outcome(call("GET", path))
+  await vi.advanceTimersByTimeAsync(limit - 1)
+  expect(got.settled).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(got.value).toMatchObject({ status: 0 })
+  expect(fetch.mock.calls[0]![1]!.signal!.aborted).toBe(true)
+
+  serve(() => json(200, { ok: true }))
+  expect(await call("GET", path)).toEqual({ ok: true })
+})
+
+test("call takes another time limit", async () => {
+  vi.useFakeTimers()
+  serve(() => new Promise<Response>(() => {}))
+  const got = outcome(call("GET", "/api/drives", undefined, 20_000))
+  await vi.advanceTimersByTimeAsync(19_999)
+  expect(got.settled).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(got.value).toMatchObject({ status: 0 })
+})
+
+test.each([
+  ["the app gives no answer", () => new Promise<string>(() => {}), server("new")],
+  [
+    "the exchange gets no answer",
+    async () => "code",
+    (path: string) => (path === "/api/session" ? new Promise<Response>(() => {}) : json(401, { error: "x" })),
+  ],
+] as [string, () => Promise<string>, Handler][])("a renewal has a time limit: %s", async (_, sentinelCode, answer) => {
+  vi.useFakeTimers()
+  window.sentinelCode = sentinelCode
+  serve(answer)
+  const got = outcome(call("GET", "/api/drives"))
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(got.value).toMatchObject({ status: 0 })
+
+  window.sentinelCode = async () => "code"
+  serve(server("new"))
+  expect(await call("GET", "/api/drives")).toEqual({ path: "/api/drives" })
 })

@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"time"
@@ -98,6 +102,21 @@ var samples = []sample{
 		seen: []string{"spare_below_threshold", "media_errors_rising"},
 	},
 	{
+		device: model.Device{Model: "Contoh SSD SATA 500GB", Serial: "CONTOH-0004", Firmware: "CTH4.1", WWN: "5 000000 000000004",
+			Path: "/dev/sde", Protocol: "ATA", Kind: "SSD", CapacityBytes: model.Ptr[uint64](500_107_862_016)},
+		read: func(m moment) (model.ReadStatus, model.Metrics) {
+			return "ok", model.Metrics{
+				TemperatureC: model.Ptr(int(34 + 3*m.swing())), TempWarnC: model.Ptr(60), TempCritC: model.Ptr(70),
+				PowerOnHours: m.count(19800, 20511), PowerCycles: m.count(1204, 1229), BytesWritten: written(m, 148e12, 55e9),
+				ReallocatedSectors: m.count(4, 24), ReportedUncorrect: model.Ptr[uint64](2), PendingSectors: model.Ptr[uint64](0),
+				OfflineUncorrectable: model.Ptr[uint64](0), CRCErrors: model.Ptr[uint64](0),
+				SmartPassed: model.Ptr(true), PrefailBelowThreshold: model.Ptr(false),
+				PrefailIDs: []int{5}, PrefailFailingIDs: []int{},
+			}
+		},
+		opened: map[string]time.Duration{"realloc_rising": 28 * day, "score_low": 28 * day},
+	},
+	{
 		device: model.Device{Model: "Contoh HDD 4TB", Serial: "CONTOH-0003", Firmware: "CTH3", WWN: "5 000000 000000003",
 			Path: "/dev/sdc", Protocol: "ATA", Kind: "HDD", CapacityBytes: model.Ptr[uint64](4_000_787_030_016)},
 		read: func(m moment) (model.ReadStatus, model.Metrics) {
@@ -145,31 +164,36 @@ func written(m moment, start, perDay float64) *uint64 {
 }
 
 // seed stores the samples of 30 days up to now, with what the service would have
-// made of them.
-func seed(db *store.Store, now time.Time) error {
-	var alerts []alert.Alert
+// made of them. path is the file of db.
+func seed(ctx context.Context, db *store.Store, path string, now time.Time) error {
 	first := now.Add(-length)
-	for _, s := range samples {
+	deviceIDs := make([]string, len(samples))
+	histories := make([][]model.Snapshot, len(samples))
+	for i, s := range samples {
 		keys, _ := model.IdentityKeys([]model.Device{s.device})
-		id, _, err := db.UpsertDevice(keys[0], s.device)
-		if err != nil {
+		var err error
+		if deviceIDs[i], _, err = db.UpsertDevice(keys[0], s.device); err != nil {
 			return err
 		}
-		history, err := saveHistory(db, id, s, first)
-		if err != nil {
-			return err
-		}
+		histories[i] = historyOf(deviceIDs[i], s, first)
+	}
+	if err := saveHistories(ctx, path, histories); err != nil {
+		return err
+	}
+
+	var alerts []alert.Alert
+	for i, s := range samples {
 		// A sleeping drive is not assessed.
-		assessed := now
+		history, assessed := histories[i], now
 		if i := slices.IndexFunc(history, func(x model.Snapshot) bool { return x.Status == "standby" }); i >= 0 {
 			history = history[:i]
 			assessed = history[i-1].TakenAt
 		}
 		a := scoring.Assess(scoring.Input{Device: s.device, History: history, Now: assessed})
-		if err := db.SaveAssessment(id, assessed, a); err != nil {
+		if err := db.SaveAssessment(deviceIDs[i], assessed, a); err != nil {
 			return err
 		}
-		alerts = append(alerts, alertsOf(id, s, history, a, first, now)...)
+		alerts = append(alerts, alertsOf(deviceIDs[i], s, history, a, first, now)...)
 	}
 	slices.SortStableFunc(alerts, func(a, b alert.Alert) int { return a.OpenedAt.Compare(b.OpenedAt) })
 	for _, a := range alerts {
@@ -188,16 +212,13 @@ func seed(db *store.Store, now time.Time) error {
 	return nil
 }
 
-func saveHistory(db *store.Store, id string, s sample, first time.Time) ([]model.Snapshot, error) {
+func historyOf(id string, s sample, first time.Time) []model.Snapshot {
 	var history []model.Snapshot
 	for since := time.Duration(0); since <= length; {
 		status, metrics := s.read(moment{since, length - since})
 		x := model.Snapshot{DeviceID: id, TakenAt: first.Add(since), Status: status, Metrics: metrics}
 		if status == "ok" {
 			x.Firmware = s.device.Firmware
-		}
-		if err := db.SaveSnapshot(x, nil, nil); err != nil {
-			return nil, err
 		}
 		history = append(history, x)
 		if since == gapAfter {
@@ -206,7 +227,54 @@ func saveHistory(db *store.Store, id string, s sample, first time.Time) ([]model
 			since += step
 		}
 	}
-	return history, nil
+	return history
+}
+
+// saveHistories writes to the database itself, in one transaction. The store waits
+// for the disk after each snapshot, which takes seconds for this many.
+func saveHistories(ctx context.Context, path string, histories [][]model.Snapshot) (err error) {
+	db, err := sql.Open("sqlite", path) // the driver is registered by the store
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO snapshots (device_id, taken_at, status, firmware,
+			temperature_c, temp_warn_c, temp_crit_c, percentage_used, available_spare_pct, spare_threshold,
+			power_on_hours, power_cycles, bytes_written, bytes_read, media_errors, error_log_entries, unsafe_shutdowns,
+			reallocated_sectors, reported_uncorrect, pending_sectors, offline_uncorrectable, crc_errors,
+			critical_warning, smart_passed, prefail_below_threshold, prefail_ids, prefail_failing_ids)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, history := range histories {
+		for _, x := range history {
+			m := x.Metrics
+			if _, err := insert.ExecContext(ctx, x.DeviceID, x.TakenAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), x.Status, x.Firmware,
+				m.TemperatureC, m.TempWarnC, m.TempCritC, m.PercentageUsed, m.AvailableSparePct, m.SpareThreshold,
+				m.PowerOnHours, m.PowerCycles, m.BytesWritten, m.BytesRead, m.MediaErrors, m.ErrorLogEntries, m.UnsafeShutdowns,
+				m.ReallocatedSectors, m.ReportedUncorrect, m.PendingSectors, m.OfflineUncorrectable, m.CRCErrors,
+				m.CriticalWarning, m.SmartPassed, m.PrefailBelowThreshold, ids(m.PrefailIDs), ids(m.PrefailFailingIDs)); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// ids is the stored form of a list, which is NULL when the list is not known.
+func ids(list []int) any {
+	if list == nil {
+		return nil
+	}
+	text, _ := json.Marshal(list) // never fails
+	return string(text)
 }
 
 func alertsOf(id string, s sample, history []model.Snapshot, a scoring.Assessment, first, now time.Time) []alert.Alert {

@@ -1,61 +1,49 @@
+import { ApiError, request, usualLimit } from "./request"
 import { renew, sessionKey } from "./session"
 
-export class ApiError extends Error {
-  // The HTTP status, or 0 when the service could not be reached.
-  status: number
+export { ApiError }
 
-  constructor(status: number, message: string) {
-    super(message)
-    this.name = "ApiError"
-    this.status = status
-  }
-}
+// A history has to wait for its turn on the server, which gives up after a minute.
+const historyLimit = 60_000
 
 // call sends one request to the API and returns the decoded answer. It throws only
-// ApiError. When the session has ended it renews it once and tries again.
-export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+// ApiError. When the session has ended it renews it once and tries again. limit is
+// the time in milliseconds for each request.
+export async function call<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  limit = /\/history(\?|$)/.test(path) ? historyLimit : usualLimit,
+): Promise<T> {
   const key = sessionKey()
-  let response = await send(method, path, key, body)
-  // Another call may have renewed the session while this one was waiting.
-  if (response.status === 401 && (sessionKey() !== key || (await renew()))) {
-    response = await send(method, path, sessionKey(), body)
+  let { status, text } = await request(method, path, key, body, limit)
+  if (status === 401 && (await renewedSince(key))) {
+    ;({ status, text } = await request(method, path, sessionKey(), body, limit))
   }
 
-  let text: string
-  try {
-    text = await response.text()
-  } catch {
-    throw disconnected()
-  }
   let answer: unknown
   try {
     answer = JSON.parse(text)
   } catch {
-    throw new ApiError(response.status, `Jawaban service tidak bisa dipahami (status ${response.status}).`)
+    throw new ApiError(status, `Jawaban service tidak bisa dipahami (status ${status}).`)
   }
-  if (!response.ok) {
+  if (status < 200 || status > 299) {
     const message = (answer as { error?: unknown } | null)?.error
-    throw new ApiError(
-      response.status,
-      typeof message === "string" ? message : `Service menjawab dengan status ${response.status}.`,
-    )
+    throw new ApiError(status, typeof message === "string" ? message : `Service menjawab dengan status ${status}.`)
   }
   return answer as T
 }
 
-async function send(method: string, path: string, key: string | null, body: unknown): Promise<Response> {
-  const headers: Record<string, string> = {}
-  if (key !== null) headers["Authorization"] = `Bearer ${key}`
-  if (body !== undefined) headers["Content-Type"] = "application/json"
+// renewedSince reports whether there is another session than the one with key,
+// and renews it if not. Another call or start may open one at any time.
+async function renewedSince(key: string | null): Promise<boolean> {
+  if (sessionKey() !== key) return true
   try {
-    return await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
-  } catch {
-    throw disconnected()
+    if (await renew()) return true
+  } catch (error) {
+    if (sessionKey() === key) throw error
   }
-}
-
-function disconnected(): ApiError {
-  return new ApiError(0, "Tidak terhubung ke service Optimus Sentinel.")
+  return sessionKey() !== key
 }
 
 // The types below mirror internal/api/dto.go. null means that the value is not
@@ -98,7 +86,7 @@ export type Device = {
   firmware: string | null
   wwn: string | null
   path: string | null
-  protocol: "NVMe" | "ATA" | null
+  protocol: string | null // "NVMe", "ATA", or another one that smartctl reports
   kind: Kind
   capacity_bytes: number | null
   rating_tbw_bytes: number | null

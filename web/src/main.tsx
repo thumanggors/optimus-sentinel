@@ -15,18 +15,24 @@ function show(message: string) {
   )
 }
 
+let opened = 0
+
 async function open() {
+  const mine = ++opened
+  const message = await load()
+  if (mine === opened) show(message) // or a newer one has taken over
+}
+
+async function load(): Promise<string> {
   await start()
   try {
     const { drives } = await call<{ drives: Drive[] }>("GET", "/api/drives")
-    show(`${drives.length} drive terbaca.`)
+    return `${drives.length} drive terdaftar.`
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
-    show(
-      error.status === 401
-        ? "Sesi berakhir. Buka lagi lewat aplikasi Optimus Sentinel, atau jalankan sentinel open."
-        : error.message,
-    )
+    return error.status === 401
+      ? "Sesi berakhir. Buka lagi lewat aplikasi Optimus Sentinel, atau jalankan sentinel open."
+      : error.message
   }
 }
 

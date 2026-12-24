@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,12 +28,17 @@ type running struct {
 }
 
 func startServer(t *testing.T, args ...string) *running {
-	t.Helper()
 	inR, inW := io.Pipe()
+	r := startWith(t, t.Context(), inR, args...)
+	r.in = inW
+	return r
+}
+
+func startWith(t *testing.T, ctx context.Context, in io.Reader, args ...string) *running {
 	outR, outW := io.Pipe()
-	r := &running{t: t, in: inW, lines: make(chan string, 100), done: make(chan error, 1)}
+	r := &running{t: t, lines: make(chan string, 100), done: make(chan error, 1)}
 	go func() {
-		err := run(t.Context(), args, inR, outW)
+		err := run(ctx, args, in, outW)
 		outW.Close()
 		r.done <- err
 	}()
@@ -110,11 +118,11 @@ func TestServesSampleDrives(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, "api.token")); err != nil {
 		t.Error(err)
 	}
-	if n := len(r.drives(first)); n != 4 {
+	if n := len(r.drives(first)); n != 5 {
 		t.Errorf("%d drives", n)
 	}
 	io.WriteString(r.in, "\n")
-	if second := r.value("URL"); second == first || len(r.drives(second)) != 4 {
+	if second := r.value("URL"); second == first || len(r.drives(second)) != 5 {
 		t.Errorf("second URL %s", second)
 	}
 	r.quit()
@@ -134,16 +142,47 @@ func TestEmpty(t *testing.T) {
 // Without a terminal, stdin is at its end from the start.
 func TestRunsUntilCancelledWithoutInput(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	out, done := new(bytes.Buffer), make(chan error, 1)
-	go func() { done <- run(ctx, []string{"--empty"}, strings.NewReader(""), out) }()
+	defer cancel()
+	r := startWith(t, ctx, strings.NewReader(""), "--empty")
+	r.drives(r.value("URL"))
 	select {
-	case err := <-done:
+	case err := <-r.done:
 		t.Fatalf("stopped: %v", err)
-	case <-time.After(time.Second):
+	default:
 	}
 	cancel()
-	if err := <-done; err != nil || !strings.Contains(out.String(), "URL: ") {
-		t.Errorf("%v %s", err, out)
+	if err := <-r.done; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCancelledWhileStarting(t *testing.T) {
+	temp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out := new(bytes.Buffer)
+	if err := run(ctx, nil, strings.NewReader(""), out); err != nil || out.Len() > 0 {
+		t.Errorf("%v, output %q", err, out)
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v %v", left, err)
+	}
+}
+
+func TestSeedingCanBeCancelled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := seed(ctx, db, path, time.Now()); !errors.Is(err, context.Canceled) {
+		t.Error(err)
 	}
 }
 
@@ -156,13 +195,14 @@ func TestRefusesThePortOfTheService(t *testing.T) {
 }
 
 func TestSampleData(t *testing.T) {
-	db, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
+	path := filepath.Join(t.TempDir(), "s.db")
+	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	now := time.Now()
-	if err := seed(db, now); err != nil {
+	if err := seed(t.Context(), db, path, now); err != nil {
 		t.Fatal(err)
 	}
 	devices, err := db.Devices()
@@ -182,6 +222,9 @@ func TestSampleData(t *testing.T) {
 		if err != nil || read == nil {
 			t.Fatalf("%s: no reading: %v", d.Model, err)
 		}
+		if last.Status == "ok" && now.Sub(last.TakenAt) >= step {
+			t.Errorf("%s: last read at %s", d.Model, last.TakenAt)
+		}
 		got[d.Model] = string(a.Status) + " " + string(last.Status)
 		if m := read.Metrics; d.Protocol == "ATA" && (m.PercentageUsed != nil || m.MediaErrors != nil || m.ReallocatedSectors == nil) {
 			t.Errorf("%s: metrics of another protocol: %+v", d.Model, m)
@@ -190,6 +233,10 @@ func TestSampleData(t *testing.T) {
 		history, err := db.History(d.ID, time.Time{})
 		if err != nil {
 			t.Fatal(err)
+		}
+		i := slices.IndexFunc(samples, func(s sample) bool { return s.device.Model == d.Model })
+		if want := historyOf(d.ID, samples[i], now.Add(-length).UTC()); !reflect.DeepEqual(history, want) {
+			t.Errorf("%s: the history was not stored as it is", d.Model)
 		}
 		gaps := 0
 		for i, s := range history[1:] {
@@ -206,6 +253,7 @@ func TestSampleData(t *testing.T) {
 	}
 	want := map[string]string{
 		"Contoh NVMe 1TB":        "no_issues ok",
+		"Contoh SSD SATA 500GB":  "elevated_risk ok",
 		"Contoh NVMe 2TB":        "critical ok",
 		"Contoh HDD 4TB":         "attention standby",
 		"Contoh USB tanpa SMART": "unknown failed",
