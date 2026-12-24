@@ -34,7 +34,7 @@ test("each route has its page, and its link is marked", async () => {
     ["Suhu", "Suhu"],
     ["Riwayat alert", "Riwayat alert"],
     ["Pengaturan", "Pengaturan"],
-    ["Detail drive", undefined],
+    ["Drive tidak ditemukan", undefined],
     ["Ringkasan", "Ringkasan"],
   ])
 })

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react"
 import type { Drive, Settings, Status } from "./api"
 import { Loading } from "./components/StateView"
 import { Sidebar } from "./components/Sidebar"
+import { DrivePage } from "./pages/Drive"
 import { Overview } from "./pages/Overview"
+import { Temperature } from "./pages/Temperature"
 import { pollEvery, usePoll } from "./poll"
 import { parseRoute, type Route } from "./route"
 import { start } from "./session"
@@ -78,9 +80,9 @@ function Dashboard({ route }: { route: Route }) {
       case "overview":
         return <Overview drives={{ ...drives, reload }} intervalMinutes={settings.data?.interval_minutes ?? null} />
       case "drive":
-        return <Placeholder title="Detail drive" />
+        return <DrivePage key={route.id} id={route.id} />
       case "temperature":
-        return <Placeholder title="Suhu" />
+        return <Temperature drives={{ ...drives, reload }} intervalMinutes={settings.data?.interval_minutes ?? null} />
       case "alerts":
         return <Placeholder title="Riwayat alert" />
       case "settings":

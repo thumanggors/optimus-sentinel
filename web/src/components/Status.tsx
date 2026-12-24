@@ -34,7 +34,7 @@ export function StatusLabel({ status }: { status: DriveStatus }) {
 }
 
 // ReadingMarks says what keeps the values of a drive from being its current ones.
-export function ReadingMarks({ drive }: { drive: Drive }) {
+export function ReadingMarks({ drive }: { drive: Pick<Drive, "last_status" | "stale"> }) {
   return (
     <>
       {drive.last_status === "failed" && (

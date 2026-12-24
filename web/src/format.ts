@@ -7,6 +7,8 @@ const whole = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 })
 const oneDecimal = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 })
 const timeOfDay = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" })
 const exactTime = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+const day = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" })
+const month = new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" })
 const dayAndTime = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 
 export function count(v: number | null): string {
@@ -15,6 +17,10 @@ export function count(v: number | null): string {
 
 export function temperature(v: number | null): string {
   return v === null ? NA : `${count(v)} °C`
+}
+
+export function percent(v: number | null): string {
+  return v === null ? NA : `${count(v)}%`
 }
 
 // TB is the largest unit: that is how drives are rated for written data.
@@ -51,6 +57,22 @@ export function ago(iso: string | null, now: Date): string {
 // clock is the time of at, with its day if that is not today.
 export function clock(at: Date, now: Date): string {
   return (at.toDateString() === now.toDateString() ? timeOfDay : dayAndTime).format(at)
+}
+
+export function dateText(at: Date): string {
+  return day.format(at)
+}
+
+export function dateAndTime(at: Date): string {
+  return dayAndTime.format(at)
+}
+
+export function timeText(at: Date): string {
+  return timeOfDay.format(at)
+}
+
+export function monthText(at: Date): string {
+  return month.format(at)
 }
 
 export function clockWithSeconds(at: Date): string {

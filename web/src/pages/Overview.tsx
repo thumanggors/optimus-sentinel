@@ -1,11 +1,13 @@
-import { type ReactNode, useId, useRef } from "react"
-import { type Alert, type ApiError, call, type Drive, type DriveDetail, type ErrorCounters, type TemperatureLimits } from "../api"
+import type { ReactNode } from "react"
+import type { Alert, Drive, ErrorCounters, TemperatureLimits } from "../api"
 import { DriveCard, isHot, limitName } from "../components/DriveCard"
 import { Gauge } from "../components/Gauge"
+import { Section } from "../components/Section"
 import { StateView } from "../components/StateView"
 import { DetailsMark, ReadingMarks, StatusIcon, StatusLabel } from "../components/Status"
+import { useDetails } from "../details"
 import { byRisk, bytes, confidenceText, count, counterLabels, lowest, modelText, NA, temperature } from "../format"
-import { type Poll, pollEvery, usePoll, usePolling } from "../poll"
+import { type Poll, pollEvery, usePoll } from "../poll"
 import { driveHref } from "../route"
 
 const alertLimit = 500 // the most that the API gives
@@ -35,7 +37,7 @@ export function Overview({ drives, intervalMinutes }: Props) {
   )
 }
 
-function Empty({ intervalMinutes }: { intervalMinutes: number | null }) {
+export function Empty({ intervalMinutes }: { intervalMinutes: number | null }) {
   return (
     <div className="state">
       <p>Belum ada drive yang terbaca.</p>
@@ -70,30 +72,10 @@ function AlertPill({ open, seen }: { open: Poll<AlertList>; seen: Poll<AlertList
   )
 }
 
-// failed: the last request failed, and data, if any, is from an earlier one.
-type Detail = { data: DriveDetail | null; failed: boolean }
-type Details = Map<string, Detail>
-
-// readDetails also keeps the details it gets in known, for when a later request fails.
-async function readDetails(ids: string[], known: Map<string, DriveDetail>): Promise<Details> {
-  const answers = await Promise.allSettled(ids.map((id) => call<DriveDetail>("GET", `/api/drives/${encodeURIComponent(id)}`)))
-  const failures = answers.filter((a) => a.status === "rejected")
-  if (failures.length === ids.length) throw failures[0]!.reason as ApiError
-  return new Map(
-    answers.map((a, i) => {
-      const id = ids[i]!
-      if (a.status === "fulfilled") known.set(id, a.value)
-      return [id, { data: known.get(id) ?? null, failed: a.status === "rejected" }]
-    }),
-  )
-}
-
 // noticeOf is the time of the old data that the page has a notice about, if any.
 function Drives({ drives, noticeOf }: { drives: Drive[]; noticeOf: Date | null }) {
   // The list has neither temperature limits nor counters.
-  const ids = drives.map((d) => d.id).sort()
-  const known = useRef(new Map<string, DriveDetail>())
-  const details = usePolling<Details>(ids.join("\n"), () => readDetails(ids, known.current), pollEvery)
+  const details = useDetails(drives.map((d) => d.id))
   const detailOf = (d: Drive) => details.data?.get(d.id)
   const limitsOf = (d: Drive) => detailOf(d)?.data?.temperature_limits ?? null
   const metricsOf = (d: Drive) => detailOf(d)?.data?.metrics ?? null
@@ -148,16 +130,6 @@ function Lowest({ drives }: { drives: Drive[] }) {
         </>
       )}
     </Section>
-  )
-}
-
-function Section({ title, className, children }: { title: string; className: string; children: ReactNode }) {
-  const id = useId()
-  return (
-    <section className={className} aria-labelledby={id}>
-      <h2 id={id}>{title}</h2>
-      {children}
-    </section>
   )
 }
 

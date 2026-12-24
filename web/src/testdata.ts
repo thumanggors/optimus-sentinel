@@ -1,5 +1,5 @@
 import { vi } from "vitest"
-import type { Alert, Drive, DriveDetail, Metrics, TemperatureLimits } from "./api"
+import type { Alert, Device, Drive, DriveDetail, Metrics, Point, TemperatureLimits } from "./api"
 
 const noMetrics: Metrics = {
   temperature_c: null,
@@ -23,6 +23,20 @@ const noMetrics: Metrics = {
   pending_sectors: null,
   offline_uncorrectable: null,
   crc_errors: null,
+}
+
+export function point(x: Partial<Point> & { taken_at: string }): Point {
+  const { temperature_c, bytes_written, percentage_used, ...rest } = noMetrics
+  const counters = {
+    media_errors: rest.media_errors,
+    error_log_entries: rest.error_log_entries,
+    reallocated_sectors: rest.reallocated_sectors,
+    reported_uncorrect: rest.reported_uncorrect,
+    pending_sectors: rest.pending_sectors,
+    offline_uncorrectable: rest.offline_uncorrectable,
+    crc_errors: rest.crc_errors,
+  }
+  return { status: "ok", temperature_c, bytes_written, percentage_used, ...counters, ...x }
 }
 
 export function drive(x: Partial<Drive> & { id: string }): Drive {
@@ -74,6 +88,8 @@ export type Sample = {
   drives: Drive[]
   metrics?: Record<string, Partial<Metrics> | null>
   limits?: Record<string, TemperatureLimits>
+  details?: Record<string, Partial<Omit<DriveDetail, "device">> & { device?: Partial<Device> }> // instead of what follows from the rest
+  histories?: Record<string, Point[]>
   open?: number
   acknowledged?: number
   interval?: number | null // null = the settings cannot be read
@@ -85,8 +101,16 @@ export function service(sample: Sample) {
   const alerts = (n = 0) => Array.from({ length: n }, (_, id) => ({ id }) as Alert)
   return async (path: string): Promise<Response> => {
     const url = new URL(path, "http://127.0.0.1")
-    const found = sample.drives.find((d) => url.pathname === `/api/drives/${d.id}`)
-    if (found) return json(200, detail(found, sample.metrics?.[found.id] ?? null, sample.limits?.[found.id]))
+    const [, id, part] = /^\/api\/drives\/([^/]+)(\/history|\/rating)?$/.exec(url.pathname) ?? []
+    if (id !== undefined) {
+      const found = sample.drives.find((d) => d.id === decodeURIComponent(id))
+      if (!found) return json(404, { error: "drive tidak ditemukan" })
+      if (part === "/history") return json(200, { range: url.searchParams.get("range"), points: sample.histories?.[found.id] ?? [] })
+      if (part === "/rating") return json(200, {})
+      const usual = detail(found, sample.metrics?.[found.id] ?? null, sample.limits?.[found.id])
+      const { device, ...rest } = sample.details?.[found.id] ?? {}
+      return json(200, { ...usual, ...rest, device: { ...usual.device, ...device } })
+    }
     switch (url.pathname) {
       case "/api/drives":
         return json(200, { drives: sample.drives })

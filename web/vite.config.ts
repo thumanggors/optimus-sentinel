@@ -10,6 +10,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     environmentOptions: { jsdom: { url: "http://127.0.0.1:47999/" } },
+    setupFiles: ["src/testsetup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
   },
 })

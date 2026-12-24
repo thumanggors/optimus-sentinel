@@ -31,3 +31,8 @@ export function parseRoute(hash: string): Route {
 export function driveHref(id: string): string {
   return `#/drive/${encodeURIComponent(id)}`
 }
+
+// drivePath is the address of a drive in the API.
+export function drivePath(id: string): string {
+  return `/api/drives/${encodeURIComponent(id)}`
+}
