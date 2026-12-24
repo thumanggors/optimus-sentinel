@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	secretEnv = "SENTINEL_WEBHOOK_SECRET"
+	secretEnv = collector.SecretEnv
 
 	exitFailed = 1 // the run failed, found no drives, or a drive has an error
 	exitUsage  = 2 // nothing was read
@@ -92,6 +92,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	a := &app.App{
 		Collector: source,
+		OnRepeat: func(name string) {
+			fmt.Fprintf(stderr, "Peringatan: %q muncul lebih dari sekali dalam pemindaian. Hanya yang pertama dibaca, jadi mungkin ada drive yang tidak terpantau\n", name)
+		},
 		OnReports: func(r []app.DeviceReport) { printReports(stdout, r) },
 	}
 	if *webhook != "" {
@@ -105,21 +108,30 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		a.Notifier = alert.Webhook{URL: *webhook, Secret: []byte(secret)}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(*db), 0o750); err != nil {
-		fmt.Fprintf(stderr, "Folder database tidak bisa dibuat: %v\n", err)
-		return exitFailed
+	// A drive may be failing right now, so it is read even without a database.
+	var dbErr error
+	if a.Store, dbErr = openStore(*db); dbErr != nil {
+		fmt.Fprintf(stderr, "Kesalahan: %v\nDrive tetap dibaca, tetapi hasilnya tidak disimpan dan tidak dibandingkan dengan histori.\n", dbErr)
+	} else {
+		defer a.Store.Close()
 	}
-	if a.Store, err = store.Open(*db); err != nil {
-		fmt.Fprintf(stderr, "Database tidak bisa dibuka: %v\n", err)
-		return exitFailed
-	}
-	defer a.Store.Close()
 
 	reports, err := a.RunOnce(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
 	}
-	return exitCode(reports, err)
+	return exitCode(reports, errors.Join(dbErr, err))
+}
+
+func openStore(path string) (*store.Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, fmt.Errorf("folder database tidak bisa dibuat: %w", err)
+	}
+	s, err := store.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("database tidak bisa dibuka: %w", err)
+	}
+	return s, nil
 }
 
 // exitCode treats finding no drives as a failure: nothing is being monitored.
@@ -183,7 +195,7 @@ func printReports(w io.Writer, reports []app.DeviceReport) {
 		}
 		line("Keyakinan", confidence)
 		if r.Assessment.Stale {
-			line("Data", "usang, pembacaan berhasil terakhir lebih dari 24 jam lalu")
+			line("Data", "usang, tidak ada pembacaan yang berhasil dalam 24 jam terakhir")
 		}
 		if len(r.Assessment.Reasons) == 0 {
 			line("Alasan", "tidak ada aturan yang terpicu")
@@ -193,10 +205,27 @@ func printReports(w io.Writer, reports []app.DeviceReport) {
 				fmt.Fprintf(w, "    - %s\n", printable(reason.Message))
 			}
 		}
+		line("Keausan", wearText(r))
 		if r.Err != nil {
 			line("Kesalahan", printable(r.Err.Error()))
 		}
 	}
+}
+
+// wearText describes the remaining wear life, which is not a failure date.
+func wearText(r app.DeviceReport) string {
+	w := r.Assessment.Wear
+	switch {
+	case r.Device.Kind == "HDD":
+		return "tidak ada perkiraan untuk HDD"
+	case w.OverFiveYears:
+		return "perkiraan sisa lebih dari 5 tahun"
+	case w.Available:
+		return fmt.Sprintf("perkiraan sisa %d sampai %d hari", w.MinDays, w.MaxDays)
+	case w.Reason != "":
+		return "belum bisa diperkirakan (" + w.Reason + ")"
+	}
+	return "belum bisa diperkirakan"
 }
 
 // printable keeps text reported by a drive from controlling the terminal.

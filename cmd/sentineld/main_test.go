@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +18,95 @@ import (
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
 )
+
+// fakeEnv makes this test binary answer like smartctl, so that whole runs can be
+// tested without smartctl or a drive. Its value is the report for every drive.
+const fakeEnv = "SENTINEL_TEST_SMARTCTL"
+
+func TestMain(m *testing.M) {
+	report := os.Getenv(fakeEnv)
+	switch {
+	case report == "":
+		os.Exit(m.Run())
+	case slices.Equal(os.Args[1:], []string{"--scan", "--json"}):
+		fmt.Print(`{"devices": [{"name": "/dev/nvme0"}, {"name": "/dev/nvme0"}]}`)
+	case slices.Equal(os.Args[1:], []string{"--json", "-a", "-n", "standby", "/dev/nvme0"}):
+		fmt.Print(report)
+	default:
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+const failingNVMe = `{"device": {"protocol": "NVMe"}, "model_name": "N", "serial_number": "S1",
+	"smart_status": {"passed": false}, "nvme_smart_health_information_log": {"critical_warning": 8,
+	"available_spare": 100, "available_spare_threshold": 10, "percentage_used": 1, "media_errors": 0}}`
+
+func fakeSmartctl(t *testing.T, report string) string {
+	t.Helper()
+	t.Setenv(fakeEnv, report)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+func TestRepeatedScanNameIsWarnedAbout(t *testing.T) {
+	bin := fakeSmartctl(t, failingNVMe)
+	code, stdout, stderr := exec(t, "", "once", "--db", filepath.Join(t.TempDir(), "s.db"), "--smartctl", bin)
+	if code != 0 || strings.Count(stdout, "/dev/nvme0") != 1 {
+		t.Errorf("code %d, stdout %s", code, stdout)
+	}
+	if strings.Count(stderr, "Peringatan") != 1 || !strings.Contains(stderr, "/dev/nvme0") {
+		t.Errorf("stderr %q", stderr)
+	}
+}
+
+func TestUnusableDatabaseStillReportsAndAlerts(t *testing.T) {
+	bin := fakeSmartctl(t, failingNVMe)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("this is not a database, but it is long enough to look at"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, db := range map[string]string{
+		"not a database":       file,
+		"folder not creatable": filepath.Join(file, "sub", "s.db"),
+	} {
+		var bodies []string
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(b))
+		}))
+		code, stdout, stderr := exec(t, "s3cret", "once", "--db", db, "--smartctl", bin, "--webhook", server.URL)
+		server.Close()
+		if code != 1 || !strings.Contains(stderr, "atabase") {
+			t.Errorf("%s: code %d, stderr %q", name, code, stderr)
+		}
+		if !strings.Contains(stdout, "10 dari 100") || !strings.Contains(stdout, "Kritis, backup sekarang") {
+			t.Errorf("%s: stdout %s", name, stdout)
+		}
+		if got := strings.Join(bodies, "\n"); len(bodies) != 3 || !strings.Contains(got, `"smart_failed"`) || strings.Contains(got, "device_new") {
+			t.Errorf("%s: sent %s", name, got)
+		}
+	}
+}
+
+func TestWearLine(t *testing.T) {
+	for want, r := range map[string]app.DeviceReport{
+		"perkiraan sisa 100 sampai 200 hari":                               {Assessment: scoring.Assessment{Wear: scoring.WearEstimate{Available: true, MinDays: 100, MaxDays: 200, Method: "tbw"}}},
+		"perkiraan sisa lebih dari 5 tahun":                                {Assessment: scoring.Assessment{Wear: scoring.WearEstimate{Available: true, OverFiveYears: true, MinDays: 2000, MaxDays: 4000}}},
+		"belum bisa diperkirakan (Riwayat keausan belum mencakup 30 hari)": {Assessment: scoring.Assessment{Wear: scoring.WearEstimate{Reason: "Riwayat keausan belum mencakup 30 hari"}}},
+		"tidak ada perkiraan untuk HDD":                                    {Device: model.Device{Kind: "HDD"}, Assessment: scoring.Assessment{Wear: scoring.WearEstimate{Reason: "x"}}},
+	} {
+		var out bytes.Buffer
+		printReports(&out, []app.DeviceReport{r})
+		if !strings.Contains(out.String(), "Keausan   : "+want+"\n") {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+}
 
 const hookURL = "https://hooks.example/token-abc"
 

@@ -8,6 +8,7 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`. Service, j
 
 - **Belum ada yang diuji di hardware nyata.** Semua tes memakai data sintetis dan collector palsu. Nilai yang tampil belum pernah dibandingkan dengan keluaran `smartctl` dari drive sungguhan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan.
+- Perintah izin folder di bagian [Folder database](#folder-database) ditulis dari dokumentasi `icacls` dan belum dijalankan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
 
 ## Kebutuhan
@@ -33,9 +34,36 @@ Linux, dari Git Bash atau shell Linux:
 GOOS=linux CGO_ENABLED=0 go build -o dist/sentineld ./cmd/sentineld
 ```
 
+## Folder database
+
+Di Windows, pengguna biasa boleh membuat file dan folder di dalam `C:\ProgramData`. Folder yang dibuat di sana mewarisi izin itu. Tanpa langkah di bawah, pengguna biasa bisa menaruh file di folder database, atau membuat foldernya lebih dulu dan memilikinya. Akibatnya histori bisa dipalsukan, alert bisa disembunyikan, atau program yang berjalan sebagai SYSTEM bisa diarahkan menulis ke tempat lain.
+
+Buat folder itu sekali, sebelum pemakaian pertama, di terminal Administrator:
+
+```
+mkdir "C:\ProgramData\OptimusSentinel"
+icacls "C:\ProgramData\OptimusSentinel" /setowner "*S-1-5-32-544"
+icacls "C:\ProgramData\OptimusSentinel" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+```
+
+`S-1-5-18` adalah SYSTEM dan `S-1-5-32-544` adalah grup Administrators. SID dipakai karena nama grup berbeda di Windows berbahasa lain.
+
+Bila `mkdir` melaporkan foldernya sudah ada, jangan lanjutkan: orang lain mungkin yang membuatnya. Periksa isinya, lalu pakai nama folder lain atau hapus folder itu dan ulangi.
+
+Setelah itu periksa hasilnya:
+
+```
+icacls "C:\ProgramData\OptimusSentinel"
+dir /a "C:\ProgramData\OptimusSentinel"
+```
+
+Perintah pertama harus menampilkan hanya dua entri, untuk SYSTEM dan Administrators, dan tidak ada yang bertanda `(I)`. Perintah kedua (untuk Command Prompt; di PowerShell pakai `Get-ChildItem -Force`) harus menampilkan folder kosong.
+
+**Batasan:** program membuat folder yang belum ada, tetapi tidak mengatur atau memeriksa izinnya, dan tidak memperingatkan bila foldernya bisa ditulis pengguna biasa.
+
 ## Pemakaian
 
-Di terminal Administrator (sesuaikan path `smartctl` dengan lokasi pemasangan):
+Siapkan dulu [folder database](#folder-database). Di terminal Administrator (sesuaikan path `smartctl` dengan lokasi pemasangan):
 
 ```
 dist\sentineld.exe once --db C:\ProgramData\OptimusSentinel\sentinel.db --smartctl "C:\Program Files\smartmontools\bin\smartctl.exe"
@@ -43,17 +71,19 @@ dist\sentineld.exe once --db C:\ProgramData\OptimusSentinel\sentinel.db --smartc
 
 | Opsi | Arti |
 |---|---|
-| `--db` | File database. Foldernya dibuat bila belum ada. Wajib. |
+| `--db` | File database. Foldernya dibuat bila belum ada, tanpa mengatur izinnya. Wajib. |
 | `--smartctl` | Path absolut ke `smartctl`. Wajib. |
 | `--webhook` | URL tujuan alert. Opsional; tanpa opsi ini tidak ada data yang dikirim keluar. |
 
-Untuk tiap drive, program menampilkan model, hasil pembacaan, status, skor atau "tidak tersedia", keyakinan, dan alasan. Tren baru terbaca bila perintah dijalankan berkala dengan database yang sama.
+Untuk tiap drive, program menampilkan model, hasil pembacaan, status, skor atau "tidak tersedia", keyakinan, alasan, dan perkiraan sisa keausan SSD atau sebab perkiraan itu belum ada. Tren baru terbaca bila perintah dijalankan berkala dengan database yang sama.
 
 | Kode keluar | Arti |
 |---|---|
 | 0 | Semua drive terbaca atau sedang standby |
 | 1 | Proses gagal, tidak ada drive yang ditemukan, ada drive yang bermasalah saat dibaca atau disimpan, atau alert tidak terkirim |
 | 2 | Opsi salah, termasuk URL webhook yang tidak valid; tidak ada drive yang dibaca |
+
+Bila database tidak bisa dibuka, drive tetap dibaca dan dinilai dari pembacaan saat itu saja, alert kritis tetap dikirim, dan kode keluarnya 1.
 
 Skor rendah tidak mengubah kode keluar. Drive standby yang belum pernah terbaca dilaporkan sebagai kesalahan, karena belum ada datanya.
 
@@ -69,7 +99,12 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - Data yang tidak dilaporkan drive tampil sebagai "tidak tersedia" dan tidak diganti angka perkiraan.
 - Sebagian enclosure USB dan mode RAID menyembunyikan SMART.
 - HDD yang sedang standby dilewati agar tidak terbangun.
-- Drive yang hilang dari pemindaian dihitung gagal dibaca selama 7 hari sejak terakhir terbaca. Ini juga berlaku untuk drive USB yang sengaja dicabut.
+- Bila drive berhenti melaporkan suatu data, nilai terakhirnya tetap dipakai dalam penilaian dan alasannya diberi keterangan. Alert terkait tidak dianggap selesai sampai drive melaporkan data itu lagi dan nilainya normal.
+- Drive yang tadinya melaporkan metrik kunci lalu tidak lagi melaporkan satu pun dihitung gagal dibaca.
+- Baris atribut ATA yang hilang tidak selalu terdeteksi untuk aturan ambang prefail: bila baris yang gagal hilang tetapi baris prefail lain masih ada, alert itu bisa dianggap selesai.
+- Bila `smartctl` menyebut nama device yang sama lebih dari sekali, hanya yang pertama dibaca dan sebuah peringatan ditampilkan.
+- Selama database tidak bisa ditulis, alert kritis yang belum tersimpan dikirim lagi pada setiap proses. Tanpa database, tren, suhu, dan drive yang hilang tidak bisa dinilai.
+- Drive yang hilang dari pemindaian dihitung gagal dibaca sampai alert-nya muncul (3 kali berturut-turut), lalu tetap ditampilkan sampai 7 hari sejak terakhir terlihat. Ini juga berlaku untuk drive USB yang sengaja dicabut.
 - Dua drive dengan model dan nomor seri sama dibedakan lewat WWN, atau lewat path bila WWN tidak ada. Pada kasus kedua, perubahan path dapat memulai histori baru.
 - Alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.
 - Database tidak pernah dibersihkan otomatis.
