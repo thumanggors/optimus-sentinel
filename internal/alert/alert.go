@@ -47,6 +47,9 @@ type EvalInput struct {
 	Now                        time.Time
 }
 
+// supersededBy names the rule that hides a milder one while it fires.
+var supersededBy = map[string]string{"score_low": "score_critical", "temp_warning": "temp_critical"}
+
 // condition is something wrong with the drive in one evaluation.
 type condition struct {
 	rule     string
@@ -61,6 +64,10 @@ type condition struct {
 // either until they are saved. The input is not modified.
 func Evaluate(active []Alert, in EvalInput) (changed []Alert, notify []Alert) {
 	present := conditions(in)
+	firing := map[string]bool{}
+	for _, c := range present {
+		firing[c.rule] = true
+	}
 	emit := func(a Alert, send bool) {
 		if send {
 			a.LastNotifiedAt = in.Now
@@ -96,6 +103,10 @@ func Evaluate(active []Alert, in EvalInput) (changed []Alert, notify []Alert) {
 			if a.RuleID == unreadableRule {
 				ok = in.FailedReads == 0
 			}
+			// The rule is only hidden: the drive is no better.
+			if firing[supersededBy[a.RuleID]] {
+				ok = false
+			}
 			if ok {
 				a.OKStreak++
 			}
@@ -103,8 +114,9 @@ func Evaluate(active []Alert, in EvalInput) (changed []Alert, notify []Alert) {
 				a.State, a.ResolvedAt = "resolved", in.Now
 			}
 		}
-		// No reminder once the drive has started to look better.
-		if a.State == "open" && a.Severity == Critical && a.OKStreak == 0 &&
+		// No reminder while the drive looks better. A frozen streak says nothing,
+		// so silence does not stop the reminders.
+		if a.State == "open" && a.Severity == Critical && (a.OKStreak == 0 || !trusted) &&
 			in.Now.Sub(a.LastNotifiedAt) >= remindEvery {
 			send = true
 		}
@@ -142,9 +154,21 @@ func conditions(in EvalInput) []condition {
 		}
 	}
 	for _, r := range in.Assessment.Reasons {
-		if severity := severityOf(r); severity != 0 {
-			add(r.RuleID, severity, r.Value, r.Message)
+		severity := severityOf(r)
+		if severity == 0 {
+			continue
 		}
+		value := r.Value
+		switch r.RuleID {
+		case "temp_warning", "temp_critical":
+			value = 0 // a gauge: every warmer degree would renotify
+		case "spare_below_threshold":
+			// Count the spare used up, so a drop is what grows. 0 is unknown.
+			if value > 0 && value <= 100 {
+				value = 100 - value
+			}
+		}
+		add(r.RuleID, severity, value, r.Message)
 	}
 	// No value here either, or every further failure would renotify.
 	if in.FailedReads >= unreadableAfter {

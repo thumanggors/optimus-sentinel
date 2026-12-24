@@ -276,3 +276,62 @@ func TestMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestCriticalReminderSurvivesSilenceAfterOneGoodSample(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, smartFailed()))
+	a, _ = Evaluate(a, in(t0.Add(time.Hour)))
+	eq(t, a[0].OKStreak, 1)
+	x := in(t0.Add(25 * time.Hour))
+	x.Assessment.Score, x.Assessment.Stale, x.FailedReads = nil, true, 1
+	a, n := Evaluate(a, x)
+	eq(t, len(n), 1)
+	eq(t, n[0].RuleID, "smart_failed")
+	eq(t, a[0].OKStreak, 1)
+}
+
+func TestSpareDropRenotifiesAndRecoveryDoesNot(t *testing.T) {
+	spare := func(left uint64) scoring.Reason {
+		limit := 25
+		return scoring.Reason{RuleID: "spare_below_threshold", Cap: &limit, Value: left}
+	}
+	a, _ := Evaluate(nil, in(t0, spare(8)))
+	a, n := Evaluate(a, in(t0.Add(time.Hour), spare(5)))
+	eq(t, len(n), 1)
+	eq(t, a[0].Value, uint64(95))
+	_, n = Evaluate(a, in(t0.Add(2*time.Hour), spare(9)))
+	eq(t, len(n), 0)
+
+	// Zero means the spare percentage is unknown.
+	a, _ = Evaluate(nil, in(t0, spare(0)))
+	eq(t, a[0].Value, uint64(0))
+}
+
+func TestTemperatureDoesNotRenotifyPerDegree(t *testing.T) {
+	for _, rule := range []string{"temp_warning", "temp_critical"} {
+		a, _ := Evaluate(nil, in(t0, scoring.Reason{RuleID: rule, Value: 71}))
+		a, n := Evaluate(a, in(t0.Add(time.Hour), scoring.Reason{RuleID: rule, Value: 75}))
+		if len(n) != 0 || a[0].Value != 0 {
+			t.Errorf("%s: notified %d, value %d", rule, len(n), a[0].Value)
+		}
+	}
+}
+
+func TestMilderRuleHeldWhileCriticalPresent(t *testing.T) {
+	temp := func(rule string) EvalInput { return in(t0, scoring.Reason{RuleID: rule}) }
+	for name, c := range map[string]struct {
+		mild, severe EvalInput
+		rule         string
+	}{
+		"score": {withScore(t0, 50), withScore(t0, 30), "score_low"},
+		"temp":  {temp("temp_warning"), temp("temp_critical"), "temp_warning"},
+	} {
+		a, _ := Evaluate(nil, c.mild)
+		for range 5 {
+			changed, _ := Evaluate(a, c.severe)
+			a = merge(a, changed)
+		}
+		if got := byRule(a, c.rule); got.State != "open" || got.OKStreak != 0 {
+			t.Errorf("%s: state %s, streak %d", name, got.State, got.OKStreak)
+		}
+	}
+}
