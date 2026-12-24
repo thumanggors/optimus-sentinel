@@ -436,7 +436,8 @@ func TestCookieJarNotUsed(t *testing.T) {
 }
 
 func TestSingleAttempt(t *testing.T) {
-	for status, permanent := range map[int]bool{400: true, 404: true, 302: true, 429: false, 500: false, 503: false} {
+	for status, permanent := range map[int]bool{400: true, 413: true, 422: true,
+		302: false, 401: false, 403: false, 404: false, 408: false, 410: false, 429: false, 500: false, 503: false} {
 		var hits atomic.Int32
 		var waits []time.Duration
 		srv := statusServer(t, &hits, status)

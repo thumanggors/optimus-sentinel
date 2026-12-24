@@ -384,3 +384,21 @@ func TestWithRealWebhook(t *testing.T) {
 		}
 	}
 }
+
+// A refused token or a disabled endpoint can be repaired within the 7 days.
+func TestRepairedWebhookGetsTheAlert(t *testing.T) {
+	e := newEnv(t)
+	status := http.StatusUnauthorized
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	e.d.Sender = func() (app.Notifier, error) {
+		return alert.Webhook{URL: srv.URL, Secret: []byte("x"), SingleAttempt: true}, nil
+	}
+	e.add("w1", alert.Warning, "webhook")
+	e.once(true)
+	e.wantRow("w1", "1, due 1m0s")
+	e.now = e.now.Add(time.Minute)
+	status = http.StatusOK
+	e.once(false)
+	e.wantRow("w1", "2, sent")
+}

@@ -286,3 +286,48 @@ func TestFinishedEntryStaysFinished(t *testing.T) {
 		t.Error("finished entry changed")
 	}
 }
+
+func TestPendingWebhookEntryIsRefreshed(t *testing.T) {
+	const day = 24 * time.Hour
+	s := newStore(t)
+	a := queuedAlert(device(t, s, "a"), "c1", alert.Critical)
+	now := t0
+	queue := func(webhook, desktop int) {
+		t.Helper()
+		must(t, s.SaveAlertAndQueue(&a, []string{"webhook", "desktop"}, now))
+		for channel, want := range map[string]int{"webhook": webhook, "desktop": desktop} {
+			got, err := s.After(channel, 0, 100)
+			must(t, err)
+			if len(got) != want {
+				t.Fatalf("%s: %d rows, want %d", channel, len(got), want)
+			}
+		}
+	}
+	queue(1, 1)
+	id := due(t, s, "webhook", now)[0].ID
+	retry := t0.Add(3*day + time.Hour)
+	must(t, s.Reschedule(id, 9, retry))
+	for i := range 3 {
+		now = now.Add(day)
+		queue(1, i+2)
+	}
+	// Only its age starts again, not the retry schedule.
+	got := due(t, s, "webhook", retry)
+	if len(got) != 1 || got[0].ID != id || got[0].Attempts != 9 || !got[0].DueAt.Equal(retry) || !got[0].CreatedAt.Equal(now) {
+		t.Fatalf("due = %+v", got)
+	}
+
+	must(t, s.Finish(id, 10, true, now))
+	queue(2, 5)
+	a.Message = "worse"
+	queue(3, 6)
+	a.Severity = alert.Warning
+	queue(4, 7)
+	a.State = "resolved"
+	queue(5, 8)
+	other := queuedAlert(a.DeviceID, "c2", alert.Critical)
+	other.Message, other.Severity = a.Message, a.Severity
+	other.State = a.State
+	a = other // another alert with the same text
+	queue(6, 9)
+}

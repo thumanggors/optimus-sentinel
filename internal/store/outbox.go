@@ -24,6 +24,10 @@ type Queued struct {
 // SaveAlertAndQueue saves the alert as SaveAlert does and queues it for each
 // channel, due at now. All of it happens or none does; on failure the ID of a
 // new alert stays 0.
+//
+// An equal entry still waiting for the webhook is not queued twice: its age
+// starts again and its retry schedule stays. Otherwise the reminders of a long
+// outage would all arrive at once.
 func (s *Store) SaveAlertAndQueue(a *alert.Alert, channels []string, now time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -37,6 +41,21 @@ func (s *Store) SaveAlertAndQueue(a *alert.Alert, channels []string, now time.Ti
 	}
 	at := formatTime(now)
 	for _, channel := range channels {
+		if channel == "webhook" {
+			res, err := tx.Exec(`UPDATE outbox SET created_at = ?
+				WHERE alert_id = ? AND channel = ? AND severity = ? AND state = ? AND message = ? AND done_at IS NULL`,
+				at, id, channel, a.Severity, a.State, a.Message)
+			if err != nil {
+				return fmt.Errorf("refresh queued alert: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("refresh queued alert: %w", err)
+			}
+			if n > 0 {
+				continue
+			}
+		}
 		if _, err := tx.Exec(`INSERT INTO outbox (alert_id, device_id, channel, rule_id, severity, state,
 				message, opened_at, created_at, due_at, attempts)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,

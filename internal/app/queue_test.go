@@ -95,8 +95,12 @@ func TestStandbyDriveIsReminded(t *testing.T) {
 		if r := e.cycle()[0]; r.Status != "standby" || r.Err != nil {
 			t.Fatalf("report %+v", r)
 		}
-		if n := e.queued("webhook", "smart_failed"); n != 2 {
+		if n := e.queued("desktop", "smart_failed"); n != 2 {
 			t.Fatalf("queued %d times, want one reminder", n)
+		}
+		// The first one is still waiting, so the webhook needs no second.
+		if n := e.queued("webhook", "smart_failed"); n != 1 {
+			t.Fatalf("%d webhook entries", n)
 		}
 	}
 	if a, ok := e.alert(id, "smart_failed"); !ok || !a.LastNotifiedAt.Equal(t0.Add(25*time.Hour)) || !a.OpenedAt.Equal(t0) {

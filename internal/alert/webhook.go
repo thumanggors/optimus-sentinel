@@ -31,7 +31,9 @@ type Webhook struct {
 }
 
 // ErrPermanent matches, with errors.Is, a failure that would only repeat: the
-// server refused the request, or none can be made with these settings.
+// server refused this payload (400, 413, 422), or the settings allow no request
+// at all, in which case Send reports 0 attempts. Other refusals, such as 401 or
+// 404, do not match, because the receiver can be repaired.
 var ErrPermanent = errors.New("webhook: retrying will not help")
 
 // permanent marks an error as ErrPermanent and leaves its text as it is.
@@ -175,7 +177,7 @@ func post(ctx context.Context, client *http.Client, target, signature string, bo
 	defer cancel()
 	req, err := http.NewRequestWithContext(attempt, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return false, permanent{errors.New("webhook: cannot build the request")}
+		return false, errors.New("webhook: cannot build the request")
 	}
 	// The transport logs bytes a server sends past Content-Length on an idle
 	// connection. A connection that is never idle keeps them out of our log.
@@ -203,10 +205,12 @@ func post(ctx context.Context, client *http.Client, target, signature string, bo
 		return false, nil
 	}
 	err = fmt.Errorf("webhook: server answered status %d", resp.StatusCode)
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return true, err
+	switch resp.StatusCode {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		err = permanent{err}
 	}
-	return false, permanent{err}
+	retry = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+	return retry, err
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
