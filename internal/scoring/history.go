@@ -58,30 +58,24 @@ func baseline(h []model.Snapshot) []model.Snapshot {
 }
 
 // trendReasons applies the rules that compare the latest sample with older ones.
-// base is the result of baseline.
-func trendReasons(base []model.Snapshot, now time.Time) []Reason {
+// base is the result of baseline. Windows end at the latest sample, not at the
+// present, so a drive that stops responding keeps its penalties.
+func trendReasons(base []model.Snapshot) []Reason {
 	if len(base) == 0 {
 		return nil
 	}
-	latest := base[len(base)-1].Metrics
+	latest := base[len(base)-1]
 
 	var out []Reason
 	rising := func(rule string, days, points int, field func(model.Metrics) *uint64, label, hint string) {
-		n := field(latest)
+		n := field(latest.Metrics)
 		if n == nil {
 			return
 		}
-		ref := reference(base, now.Add(-time.Duration(days)*day))
-		for _, s := range base[ref:] {
-			old := field(s.Metrics)
-			if old == nil {
-				continue
-			}
-			if *n > *old {
-				out = append(out, penalty(rule, points, *n, fmt.Sprintf("%s naik dari %d menjadi %d sejak %s%s",
-					label, *old, *n, s.TakenAt.Format("2006-01-02"), hint)))
-			}
-			return
+		ref := reference(base, latest.TakenAt.Add(-time.Duration(days)*day), field)
+		if old := field(ref.Metrics); *n > *old {
+			out = append(out, penalty(rule, points, *n, fmt.Sprintf("%s naik dari %d menjadi %d sejak %s%s",
+				label, *old, *n, ref.TakenAt.Format("2006-01-02"), hint)))
 		}
 	}
 	rising("media_errors_rising", 7, 30,
@@ -97,13 +91,14 @@ func trendReasons(base []model.Snapshot, now time.Time) []Reason {
 	return out
 }
 
-// reference is the index of the last sample taken at or before t, or of the
-// oldest sample when there is none.
-func reference(base []model.Snapshot, t time.Time) int {
-	ref := 0
-	for i, s := range base {
-		if !s.TakenAt.After(t) {
-			ref = i
+// reference is the last sample taken at or before t that has the metric, or
+// else the oldest sample that has it. At least one sample must have it.
+func reference(base []model.Snapshot, t time.Time, field func(model.Metrics) *uint64) model.Snapshot {
+	var ref model.Snapshot
+	found := false
+	for _, s := range base {
+		if field(s.Metrics) != nil && (!found || !s.TakenAt.After(t)) {
+			ref, found = s, true
 		}
 	}
 	return ref
@@ -133,7 +128,7 @@ func temperatureReasons(kind model.Kind, base []model.Snapshot) []Reason {
 	}
 	for _, l := range levels {
 		source := "ambang default"
-		if l.drive != nil {
+		if l.drive != nil && *l.drive > 0 {
 			l.limit, source = *l.drive, "ambang drive"
 		}
 		if !allAbove(recent, l.limit) {

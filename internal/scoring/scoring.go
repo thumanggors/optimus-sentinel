@@ -62,7 +62,7 @@ func Assess(in Input) Assessment {
 	a.Stale = in.Now.Sub(latest.TakenAt) > day
 	a.Confidence = confidenceFor(in.Device, base, a.Stale)
 	a.Reasons = latestReasons(latest.Metrics)
-	a.Reasons = append(a.Reasons, trendReasons(base, in.Now)...)
+	a.Reasons = append(a.Reasons, trendReasons(base)...)
 	a.Reasons = append(a.Reasons, temperatureReasons(in.Device.Kind, base)...)
 	hasKey, _ := keyMetrics(in.Device.Protocol, latest.Metrics)
 	a.Score = scoreOf(a.Reasons, hasKey)

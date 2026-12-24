@@ -130,7 +130,7 @@ func TestRisingRules(t *testing.T) {
 		}
 		eq(t, r.Penalty, c.points)
 		eq(t, r.Value, uint64(12))
-		if !strings.Contains(r.Message, "3") || !strings.Contains(r.Message, "12") ||
+		if !strings.Contains(r.Message, "dari 3 menjadi 12") ||
 			strings.Contains(r.Message, "aman") || strings.ContainsRune(r.Message, '\u2014') {
 			t.Errorf("%s: bad message %q", c.rule, r.Message)
 		}
@@ -153,6 +153,39 @@ func TestReferenceWithoutMetricUsesNextSample(t *testing.T) {
 	eq(t, score(t, got), 60)
 	got = Assess(series(pt{10, noMedia()}, pt{0, media(1)}))
 	eq(t, score(t, got), 90)
+}
+
+func TestNilAtReferenceDoesNotHideRise(t *testing.T) {
+	got := Assess(series(pt{10, media(0)}, pt{8, noMedia()}, pt{0, media(1)}))
+	eq(t, score(t, got), 60)
+	if !slices.Contains(ruleIDs(got), "media_errors_rising") {
+		t.Errorf("rules = %v", ruleIDs(got))
+	}
+}
+
+func TestStaleSeriesKeepsRisingPenalty(t *testing.T) {
+	got := Assess(series(pt{70, media(0)}, pt{60, media(1)}))
+	eq(t, score(t, got), 60)
+	eq(t, got.Stale, true)
+	eq(t, got.Confidence, Confidence("low"))
+}
+
+func TestNonPositiveDriveThresholdUsesDefault(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		m := temp(40)
+		m.TempWarnC, m.TempCritC = &limit, &limit
+		got := Assess(series(pt{0, m}, pt{0, m}, pt{0, m}))
+		if len(got.Reasons) != 0 {
+			t.Errorf("threshold %d at 40: rules = %v", limit, ruleIDs(got))
+		}
+		hot := temp(75)
+		hot.TempWarnC, hot.TempCritC = &limit, &limit
+		got = Assess(series(pt{0, hot}, pt{0, hot}, pt{0, hot}))
+		if !slices.Equal(ruleIDs(got), []string{"temp_warning"}) ||
+			!strings.Contains(got.Reasons[0].Message, "ambang default") {
+			t.Errorf("threshold %d at 75: reasons = %v", limit, got.Reasons)
+		}
+	}
 }
 
 func TestTemperatureNeedsThreeSamples(t *testing.T) {
