@@ -359,3 +359,31 @@ func TestQueueUnsent(t *testing.T) {
 		t.Errorf("queued again after sending: %+v", q)
 	}
 }
+
+func TestLatestQueued(t *testing.T) {
+	s := newStore(t)
+	id := device(t, s, "a")
+	latest := func() int64 {
+		t.Helper()
+		n, err := s.LatestQueued("desktop")
+		must(t, err)
+		return n
+	}
+	if n := latest(); n != 0 {
+		t.Errorf("empty queue = %d", n)
+	}
+	for _, rule := range []string{"r1", "r2", "r3"} {
+		a := queuedAlert(id, rule, alert.Warning)
+		must(t, s.SaveAlertAndQueue(&a, []string{"desktop"}, t0))
+	}
+	other := queuedAlert(id, "w", alert.Warning)
+	must(t, s.SaveAlertAndQueue(&other, []string{"webhook"}, t0))
+	if n := latest(); n != 3 {
+		t.Errorf("latest = %d", n)
+	}
+	// A finished row still counts.
+	must(t, s.Finish(3, 1, true, t0))
+	if n := latest(); n != 3 {
+		t.Errorf("after finish = %d", n)
+	}
+}

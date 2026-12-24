@@ -116,6 +116,13 @@ func (s *Store) After(channel string, id int64, limit int) ([]Queued, error) {
 		WHERE channel = ? AND id > ? ORDER BY id LIMIT ?`, channel, id, limit)
 }
 
+// LatestQueued returns the id of the newest entry of a channel, or 0 without one.
+func (s *Store) LatestQueued(channel string) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT coalesce(max(id), 0) FROM outbox WHERE channel = ?`, channel).Scan(&id)
+	return id, err
+}
+
 func (s *Store) queued(query string, args ...any) ([]Queued, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {

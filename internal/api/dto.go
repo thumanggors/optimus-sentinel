@@ -125,6 +125,11 @@ type alertDTO struct {
 	LastNotifiedAt *time.Time  `json:"last_notified_at"`
 }
 
+type statusDTO struct {
+	Version   string    `json:"version"`
+	StartedAt time.Time `json:"started_at"`
+}
+
 type notificationDTO struct {
 	ID          int64       `json:"id"` // for the next ?after=
 	AlertID     int64       `json:"alert_id"`

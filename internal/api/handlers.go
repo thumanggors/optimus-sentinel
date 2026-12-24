@@ -21,6 +21,7 @@ import (
 	"optimus-sentinel/internal/platform"
 	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
+	"optimus-sentinel/internal/version"
 )
 
 const (
@@ -59,6 +60,7 @@ type Deps struct {
 type server struct {
 	Deps
 	guard    *guard
+	started  time.Time
 	configMu sync.Mutex // held while config.json is read or written
 	// Holds a value while history is read. That can take long, and the database
 	// serves one query at a time, those of the monitoring included.
@@ -71,9 +73,11 @@ func New(d Deps) http.Handler {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	s := &server{Deps: d, guard: newGuard(d.Token, d.Port, d.Now), historySlot: make(chan struct{}, 1)}
+	s := &server{Deps: d, guard: newGuard(d.Token, d.Port, d.Now), started: d.Now().UTC(),
+		historySlot: make(chan struct{}, 1)}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/drives", s.drives)
 	mux.HandleFunc("GET /api/drives/{id}", s.drive)
 	mux.HandleFunc("GET /api/drives/{id}/history", s.history)
@@ -116,6 +120,10 @@ func New(d Deps) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *server) status(w http.ResponseWriter, r *http.Request) {
+	reply(w, statusDTO{Version: version.Version, StartedAt: s.started})
 }
 
 func (s *server) drives(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +336,13 @@ func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Read first: a client may take latest_id as seen up to there, so it must not
+	// cover an entry that was queued after the list was read.
+	latest, err := s.Store.LatestQueued("desktop")
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
 	queued, err := s.Store.After("desktop", after, maxNotifications)
 	if err != nil {
 		s.internal(w, err)
@@ -346,7 +361,7 @@ func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, toNotification(q, models[q.DeviceID]))
 	}
-	reply(w, map[string]any{"notifications": out})
+	reply(w, map[string]any{"notifications": out, "latest_id": latest})
 }
 
 func (s *server) settings(w http.ResponseWriter, r *http.Request) {

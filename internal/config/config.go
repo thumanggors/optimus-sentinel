@@ -3,18 +3,28 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"optimus-sentinel/internal/platform"
 )
 
-const fileName = "config.json"
+const (
+	fileName     = "config.json"
+	backupPrefix = fileName + ".bak-"
+	stampLayout  = "20060102T150405Z"
+	keptBackups  = 5
+)
 
 var now = time.Now
 
@@ -78,7 +88,8 @@ func decode(data []byte) (Config, error) {
 }
 
 // Save writes c to config.json in dir. The file it replaces is first copied to
-// config.json.bak-<UTC>. A file that cannot be parsed is never replaced.
+// config.json.bak-<UTC>. A file that cannot be parsed is never replaced. After a
+// save only the newest backups are kept.
 func Save(dir string, c Config) error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("konfigurasi tidak disimpan: %w", err)
@@ -89,6 +100,7 @@ func Save(dir string, c Config) error {
 	}
 	path := filepath.Join(dir, fileName)
 	old, err := os.ReadFile(path)
+	made := "" // the name of the new backup
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -97,34 +109,106 @@ func Save(dir string, c Config) error {
 		if _, err := decode(old); err != nil {
 			return fmt.Errorf("konfigurasi %q rusak dan tidak ditimpa, perbaiki atau pindahkan dulu: %w", path, err)
 		}
-		if err := backup(path, old); err != nil {
+		if made, err = backup(dir, old); err != nil {
 			return fmt.Errorf("konfigurasi tidak disimpan karena cadangan gagal dibuat: %w", err)
 		}
 	}
 	if err := replace(path, append(data, '\n')); err != nil {
 		return fmt.Errorf("konfigurasi tidak bisa disimpan: %w", err)
 	}
+	prune(dir, made)
 	return nil
 }
 
-// backup copies data to a new file next to path. No existing file is replaced.
-func backup(path string, data []byte) error {
-	base := path + ".bak-" + now().UTC().Format("20060102T150405Z")
-	name := base
-	for i := 1; ; i++ {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, fs.ErrExist) && i < 100 {
-			name = fmt.Sprintf("%s-%d", base, i)
+// backup copies data to a new file in dir and returns its name. No existing file
+// is replaced.
+func backup(dir string, data []byte) (string, error) {
+	stamp := now().UTC().Format(stampLayout)
+	// Number after the last one of this second, not into a gap that pruning left,
+	// or the new copy would count as older than those before it.
+	next := 0
+	entries, _ := os.ReadDir(dir) // without them, O_EXCL still protects every file
+	for _, b := range backups(entries) {
+		if b.stamp == stamp {
+			next = max(next, b.n+1)
+		}
+	}
+	for tries := 1; ; tries, next = tries+1, next+1 {
+		name := backupPrefix + stamp
+		if next > 0 {
+			name += "-" + strconv.Itoa(next)
+		}
+		path := filepath.Join(dir, name)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) && tries < 100 {
 			continue
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := writeAndClose(f, data); err != nil {
-			os.Remove(name) // a partial copy must not pass for a backup
-			return err
+			os.Remove(path) // a partial copy must not pass for a backup
+			return "", err
 		}
-		return nil
+		return name, nil
+	}
+}
+
+var backupName = regexp.MustCompile(`^` + regexp.QuoteMeta(backupPrefix) + `([0-9]{8}T[0-9]{6}Z)(?:-([1-9][0-9]*))?$`)
+
+type backupFile struct {
+	fs.DirEntry
+	stamp string
+	n     int // the suffix, 0 without one
+}
+
+// backups returns the entries whose whole name is one that backup gives.
+func backups(entries []fs.DirEntry) []backupFile {
+	var out []backupFile
+	for _, e := range entries {
+		m := backupName.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		if _, err := time.Parse(stampLayout, m[1]); err != nil {
+			continue
+		}
+		b := backupFile{DirEntry: e, stamp: m[1]}
+		if m[2] != "" {
+			var err error
+			if b.n, err = strconv.Atoi(m[2]); err != nil {
+				continue
+			}
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// prune removes all but the newest backups, never the one named made. The copies
+// hold the sealed secrets, so they are not kept for ever. It does not report a
+// failure: the settings are saved by then, and the next save tries again.
+func prune(dir, made string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	keep := keptBackups
+	var old []backupFile
+	for _, b := range backups(entries) {
+		switch {
+		case !b.Type().IsRegular(): // no folder and no link
+		case b.Name() == made:
+			keep--
+		default:
+			old = append(old, b)
+		}
+	}
+	slices.SortFunc(old, func(a, b backupFile) int {
+		return cmp.Or(strings.Compare(b.stamp, a.stamp), cmp.Compare(b.n, a.n)) // newest first
+	})
+	for _, b := range old[min(keep, len(old)):] {
+		os.Remove(filepath.Join(dir, b.Name()))
 	}
 }
 

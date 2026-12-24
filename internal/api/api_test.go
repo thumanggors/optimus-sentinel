@@ -21,6 +21,7 @@ import (
 	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
+	"optimus-sentinel/internal/version"
 )
 
 const (
@@ -932,4 +933,47 @@ func TestEnsureToken(t *testing.T) {
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Errorf("files %v, %v", entries, err)
 	}
+}
+
+func TestStatus(t *testing.T) {
+	e := newEnv(t)
+	e.now = t0.Add(time.Hour) // started_at stays when the handler was made
+	got := e.json("GET", "/api/status", "")
+	if len(got) != 2 || got["version"] != version.Version || got["started_at"] != "2026-03-10T08:00:00Z" {
+		t.Errorf("status %v", got)
+	}
+	if w := e.do(request("GET", "/api/status", "")); w.Code != 401 {
+		t.Errorf("without credentials: %d", w.Code)
+	}
+
+	h := New(Deps{Token: testToken, Port: 47800, Now: func() time.Time { return t0.In(time.FixedZone("WIB", 7*3600)) }})
+	r := request("GET", "/api/status", "")
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), `"2026-03-10T08:00:00Z"`) {
+		t.Errorf("not UTC: %s", w.Body)
+	}
+}
+
+func TestNotificationsReportTheLatestID(t *testing.T) {
+	e := newEnv(t)
+	check := func(query string, listed int, latest float64) {
+		t.Helper()
+		got := e.json("GET", "/api/notifications"+query, "")
+		if list := got["notifications"].([]any); len(list) != listed || got["latest_id"] != latest {
+			t.Errorf("%q: %v", query, got)
+		}
+	}
+	check("", 0, 0)
+
+	id := e.drive("a")
+	for _, rule := range []string{"r1", "r2", "r3"} {
+		a := alert.Alert{DeviceID: id, RuleID: rule, Severity: alert.Warning, State: "open", OpenedAt: t0}
+		e.must(e.store.SaveAlertAndQueue(&a, []string{"desktop"}, t0))
+	}
+	other := alert.Alert{DeviceID: id, RuleID: "w", Severity: alert.Warning, State: "open", OpenedAt: t0}
+	e.must(e.store.SaveAlertAndQueue(&other, []string{"webhook"}, t0))
+	check("", 3, 3)
+	check("?after=99", 0, 3)
 }

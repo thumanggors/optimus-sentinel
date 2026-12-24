@@ -108,6 +108,30 @@ func (c *Client) Get(ctx context.Context, path string, out any) error {
 	return err
 }
 
+// Notification is an alert that the service queued for the desktop.
+type Notification struct {
+	ID          int64     `json:"id"`
+	AlertID     int64     `json:"alert_id"`
+	DeviceModel *string   `json:"device_model"` // nil if not known
+	Severity    string    `json:"severity"`
+	State       string    `json:"state"`
+	Message     string    `json:"message"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Notifications returns the notifications queued after the id, and the id of the
+// newest one there is. A latest below after means the database was replaced.
+func (c *Client) Notifications(ctx context.Context, after int64) (list []Notification, latest int64, err error) {
+	var answer struct {
+		Notifications []Notification `json:"notifications"`
+		Latest        int64          `json:"latest_id"`
+	}
+	if err := c.Get(ctx, fmt.Sprintf("/api/notifications?after=%d", after), &answer); err != nil {
+		return nil, 0, err
+	}
+	return answer.Notifications, answer.Latest, nil
+}
+
 // forget drops key, unless another call has opened a new session since.
 func (c *Client) forget(key string) {
 	c.mu.Lock()

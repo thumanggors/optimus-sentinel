@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -424,5 +425,33 @@ func TestProxyIsIgnored(t *testing.T) {
 	// would not show it.
 	if tr := New(1, "").http.Transport.(*http.Transport); tr.Proxy != nil {
 		t.Error("the client may use a proxy")
+	}
+}
+
+func TestNotifications(t *testing.T) {
+	f, c := start(t)
+	f.answer = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"latest_id": 9, "notifications": [
+			{"id": 7, "alert_id": 3, "device_model": "M", "severity": "warning", "state": "open",
+				"message": "pesan", "created_at": "2026-03-10T08:00:00Z"},
+			{"id": 8, "alert_id": 4, "device_model": null}]}`)
+	}
+	list, latest, err := c.Notifications(context.Background(), 6)
+	if err != nil || latest != 9 || len(list) != 2 {
+		t.Fatalf("%+v, %d, %v", list, latest, err)
+	}
+	model := "M"
+	want := Notification{ID: 7, AlertID: 3, DeviceModel: &model, Severity: "warning", State: "open", Message: "pesan",
+		CreatedAt: time.Date(2026, 3, 10, 8, 0, 0, 0, time.UTC)}
+	if !reflect.DeepEqual(list[0], want) || list[1].DeviceModel != nil {
+		t.Errorf("%+v", list)
+	}
+	if f.count("GET /api/notifications?after=6") != 1 {
+		t.Errorf("requests %q", f.requests)
+	}
+
+	f.answer = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	if list, latest, err := c.Notifications(context.Background(), 0); err == nil || list != nil || latest != 0 {
+		t.Errorf("%+v, %d, %v", list, latest, err)
 	}
 }
