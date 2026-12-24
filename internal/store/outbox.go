@@ -71,6 +71,23 @@ func (s *Store) SaveAlertAndQueue(a *alert.Alert, channels []string, now time.Ti
 	return nil
 }
 
+// QueueUnsent queues for the webhook, due at now, every open alert of at least
+// Warning that was never queued for it nor sent over it.
+func (s *Store) QueueUnsent(now time.Time) error {
+	at := formatTime(now)
+	_, err := s.db.Exec(`INSERT INTO outbox (alert_id, device_id, channel, rule_id, severity, state,
+			message, opened_at, created_at, due_at, attempts)
+		SELECT id, device_id, 'webhook', rule_id, severity, state, message, opened_at, ?, ?, 0 FROM alerts a
+		WHERE state = 'open' AND severity >= ?
+			AND NOT EXISTS (SELECT 1 FROM outbox WHERE alert_id = a.id AND channel = 'webhook')
+			AND NOT EXISTS (SELECT 1 FROM deliveries WHERE alert_id = a.id AND channel = 'webhook' AND ok = 1)
+		ORDER BY id`, at, at, alert.Warning)
+	if err != nil {
+		return fmt.Errorf("queue unsent alerts: %w", err)
+	}
+	return nil
+}
+
 const queuedColumns = `id, alert_id, device_id, rule_id, severity, state, message, opened_at,
 	attempts, created_at, due_at`
 

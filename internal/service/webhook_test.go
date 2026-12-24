@@ -1,0 +1,90 @@
+package service
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"optimus-sentinel/internal/config"
+)
+
+const hookSecret = "0123456789abcdef-secret"
+
+// hook is a webhook that checks the signatures and keeps what it accepted.
+type hook struct {
+	*httptest.Server
+	tries, unsigned atomic.Int32
+	fail            atomic.Bool
+
+	mu  sync.Mutex
+	got []string
+}
+
+func newHook(t *testing.T) *hook {
+	h := &hook{}
+	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		h.tries.Add(1)
+		m := hmac.New(sha256.New, []byte(hookSecret))
+		m.Write(body)
+		if r.Header.Get("X-Sentinel-Signature") != "sha256="+hex.EncodeToString(m.Sum(nil)) {
+			h.unsigned.Add(1)
+		}
+		if h.fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.got = append(h.got, string(body))
+	}))
+	t.Cleanup(h.Close)
+	return h
+}
+
+func (h *hook) received() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.got...)
+}
+
+func execDB(t *testing.T, dir, query string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, dbName))+"?_pragma=busy_timeout(5000)")
+	must(t, err)
+	defer db.Close()
+	_, err = db.Exec(query, args...)
+	must(t, err)
+}
+
+func (r *running) useHook(h *hook) {
+	r.t.Helper()
+	r.call("PUT", "/api/settings", fmt.Sprintf(`{"webhook_url": %q, "webhook_secret": %q}`, h.URL, hookSecret))
+}
+
+func TestAlertsFromBeforeTheWebhookAreSentOnce(t *testing.T) {
+	h, s := newHook(t), newSetup(t)
+	s.minute = 5 * time.Millisecond
+	saveConfig(t, s.DataDir, func(c *config.Config) { c.IntervalMinutes = 1 })
+	r := start(t, s)
+	r.wait("alert", func() bool { return r.noted() == 1 })
+	r.useHook(h)
+	n := r.fake.scans.Load()
+	r.wait("20 cycles", func() bool { return r.fake.scans.Load() > n+20 })
+	open := len(r.call("GET", "/api/alerts?state=open", "")["alerts"].([]any))
+	r.wait("delivery", func() bool { return len(h.received()) >= open })
+	time.Sleep(50 * time.Millisecond)
+	if got := h.received(); open == 0 || len(got) != open || h.unsigned.Load() != 0 {
+		t.Errorf("%d open alerts, %d unsigned, sent %v", open, h.unsigned.Load(), got)
+	}
+}

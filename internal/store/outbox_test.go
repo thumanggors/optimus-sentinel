@@ -331,3 +331,31 @@ func TestPendingWebhookEntryIsRefreshed(t *testing.T) {
 	a = other // another alert with the same text
 	queue(6, 9)
 }
+
+func TestQueueUnsent(t *testing.T) {
+	s := newStore(t)
+	id := device(t, s, "a")
+	for _, a := range []alert.Alert{
+		{RuleID: "critical", Severity: alert.Critical, State: "open"},
+		{RuleID: "warning", Severity: alert.Warning, State: "open"},
+		{RuleID: "info", Severity: alert.Info, State: "open"},
+		{RuleID: "seen", Severity: alert.Critical, State: "acknowledged"},
+		{RuleID: "over", Severity: alert.Critical, State: "resolved"},
+	} {
+		a.DeviceID, a.Message, a.OpenedAt = id, "m", t0
+		must(t, s.SaveAlert(&a))
+	}
+	for range 3 {
+		must(t, s.QueueUnsent(t0))
+		q := due(t, s, "webhook", t0)
+		if len(q) != 2 || q[0].Alert.RuleID != "critical" || q[1].Alert.RuleID != "warning" ||
+			q[0].DeviceID != id || q[0].Alert.Message != "m" || !q[0].Alert.OpenedAt.Equal(t0) || !q[0].CreatedAt.Equal(t0) {
+			t.Fatalf("queued %+v", q)
+		}
+	}
+	must(t, s.Finish(due(t, s, "webhook", t0)[0].ID, 1, true, t0))
+	must(t, s.QueueUnsent(t0))
+	if q := due(t, s, "webhook", t0); len(q) != 1 {
+		t.Errorf("queued again after sending: %+v", q)
+	}
+}

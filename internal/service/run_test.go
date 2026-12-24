@@ -534,8 +534,9 @@ func TestWebhookChangesWithoutRestart(t *testing.T) {
 	received := func(serial string) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		all := strings.Join(got, "\n")
-		return strings.Contains(all, serial) && strings.Contains(all, "smart_failed")
+		return slices.ContainsFunc(got, func(body string) bool {
+			return strings.Contains(body, serial) && strings.Contains(body, "smart_failed")
+		})
 	}
 
 	s := newSetup(t)
@@ -543,19 +544,17 @@ func TestWebhookChangesWithoutRestart(t *testing.T) {
 	r := start(t, s)
 	r.wait("first drive", func() bool { return r.noted() == 1 })
 	r.call("PUT", "/api/settings", fmt.Sprintf(`{"webhook_url": %q, "webhook_secret": "0123456789abcdef"}`, hook.URL))
-	next := func() { // lets a cycle that began with the old settings end
-		n := r.fake.scans.Load()
-		r.wait("cycle", func() bool { return r.fake.scans.Load() >= n+2 })
-	}
-	next()
+	r.wait("alert from before the webhook", func() bool { return received("SER-0001") })
 	r.fake.drives.Store(2)
 	r.wait("webhook", func() bool { return received("SER-0002") })
 	r.call("PUT", "/api/settings", `{"webhook_url": ""}`)
-	next()
+	// Lets a cycle that began with the old settings end.
+	n := r.fake.scans.Load()
+	r.wait("cycle", func() bool { return r.fake.scans.Load() >= n+2 })
 	r.fake.drives.Store(3)
 	r.wait("third drive", func() bool { return r.noted() == 3 })
 	r.stop()
-	if received("SER-0001") || received("SER-0003") {
+	if received("SER-0003") {
 		t.Errorf("sent although there was no webhook: %v", got)
 	}
 	for _, q := range waiting(t, r.DataDir) {

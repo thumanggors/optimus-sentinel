@@ -21,7 +21,7 @@ import (
 const (
 	// How long a drive that vanished from the scan still counts as failing.
 	absentWindow = 7 * 24 * time.Hour
-	// Name under which deliveries are recorded.
+	// Name under which deliveries are recorded and queued.
 	channel = "webhook"
 )
 
@@ -139,7 +139,17 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 	if len(a.Channels) > 0 {
 		send = a.sendDirect
 	}
-	return reports, errors.Join(scanErr, storeErr, send(ctx, queue))
+	return reports, errors.Join(scanErr, storeErr, a.queueUnsent(now), send(ctx, queue))
+}
+
+// queueUnsent queues the open alerts that the webhook never got, because they were
+// raised before there was one. It runs after the alerts of this run were queued.
+func (a *App) queueUnsent(now time.Time) error {
+	if a.Store == nil || !slices.Contains(a.Channels, channel) {
+		return nil
+	}
+	defer a.Store.LockAlerts()()
+	return a.Store.QueueUnsent(now)
 }
 
 // match finds the stored devices that the readings belong to. If the database

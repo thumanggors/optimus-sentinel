@@ -196,3 +196,33 @@ func TestDirectSendDoesNotHoldUpTheRun(t *testing.T) {
 	e.app.Notifier = nil
 	e.cycle()
 }
+
+// The alerts were raised without a webhook, or by the once command.
+func TestOpenAlertsThatNeverReachedTheWebhookAreQueuedOnce(t *testing.T) {
+	for name, c := range map[string]struct {
+		before func(e *env)
+		want   int
+	}{
+		"desktop only":   {func(e *env) { e.app.Channels = []string{"desktop"} }, 1},
+		"never sent":     {func(e *env) { e.app.Notifier = nil }, 1},
+		"failed to send": {func(e *env) { e.notifier.fail = map[string]error{"smart_failed": errors.New("down")} }, 1},
+		"sent":           {func(e *env) {}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			c.before(e)
+			e.col.set(nvme, failingNVMe(), nil)
+			e.app.RunOnce(context.Background())
+			e.app.Channels = []string{"desktop", "webhook"}
+			for range 5 {
+				e.cycle()
+			}
+			if n := e.queued("webhook", "smart_failed"); n != c.want {
+				t.Errorf("queued %d times, want %d", n, c.want)
+			}
+			if n := e.queued("webhook", "device_new"); n != 0 {
+				t.Errorf("an event that is over was queued %d times", n)
+			}
+		})
+	}
+}
