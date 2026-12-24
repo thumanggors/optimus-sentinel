@@ -35,6 +35,8 @@ Glow tipis pada aksen cyan dan hijau.
 - Dial: ENERGY 2 / RHYTHM 2 / MOTION 1.
 - Glow hanya pada gauge dan item aktif.
 - Amber hanya saat suhu melewati ambang peringatan drive.
+- `#F87171` (merah): status "Risiko meningkat" dan "Kritis", pada ikon dan busur gauge. Ditambahkan saat implementasi, belum disetujui pengguna.
+- `#64748B` (abu-abu): garis batas tombol, pil status, dan kotak pemberitahuan, karena `#334155` tidak mencapai kontras 3:1. Ditambahkan saat implementasi, belum disetujui pengguna.
 - Kontras semua pasangan warna diperiksa terhadap WCAG AA sebelum dipakai.
 
 ## Bentrokan dengan spec

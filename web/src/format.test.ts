@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 import type { Drive } from "./api"
-import { ago, bytes, clock, confidenceText, count, lowest, NA, statusText, temperature } from "./format"
+import { ago, byRisk, bytes, clock, confidenceText, count, lowest, NA, statusText, temperature } from "./format"
 
 const now = new Date("2026-12-24T10:00:00Z")
 const before = (ms: number) => new Date(now.getTime() - ms).toISOString()
@@ -27,6 +27,9 @@ test("count groups thousands", () => expect(count(28111)).toBe("28.111"))
 test.each([
   [null, "belum pernah"],
   [before(-30_000), "baru saja"], // a clock that is slightly behind
+  [before(-5 * minute), "baru saja"],
+  [before(-5 * minute - 1), "waktu tidak diketahui"],
+  ["", "waktu tidak diketahui"],
   [before(0), "baru saja"],
   [before(minute - 1), "baru saja"],
   [before(minute), "1 menit lalu"],
@@ -52,6 +55,23 @@ test("status and confidence", () => {
     "Tidak bisa dinilai",
   ])
   expect((["high", "medium", "low"] as const).map(confidenceText)).toEqual(["tinggi", "sedang", "rendah"])
+})
+
+test("drives are ordered by risk", () => {
+  const drive = (id: string, score: number | null, model: string | null = "M") => ({ id, score, model }) as Drive
+  const drives = [
+    drive("z", 100),
+    drive("n", null),
+    drive("b", 40),
+    drive("c2", 39, "B"),
+    drive("c1", 39, "B"),
+    drive("c0", 39, "A"),
+    drive("d", 0),
+    drive("m", null, "A"),
+  ]
+  const before = [...drives]
+  expect(byRisk(drives).map((d) => d.id)).toEqual(["d", "c0", "c1", "c2", "m", "n", "b", "z"])
+  expect(drives).toEqual(before)
 })
 
 test("lowest ignores drives without a score, and 0 is a score", () => {

@@ -1,5 +1,5 @@
 import { vi } from "vitest"
-import type { Alert, Drive, DriveDetail, Metrics } from "./api"
+import type { Alert, Drive, DriveDetail, Metrics, TemperatureLimits } from "./api"
 
 const noMetrics: Metrics = {
   temperature_c: null,
@@ -40,7 +40,7 @@ export function drive(x: Partial<Drive> & { id: string }): Drive {
   }
 }
 
-export function detail(d: Drive, metrics: Partial<Metrics> | null): DriveDetail {
+export function detail(d: Drive, metrics: Partial<Metrics> | null, limits: TemperatureLimits | null = null): DriveDetail {
   return {
     device: {
       id: d.id,
@@ -59,12 +59,21 @@ export function detail(d: Drive, metrics: Partial<Metrics> | null): DriveDetail 
     metrics: metrics && { ...noMetrics, temperature_c: d.temperature_c, ...metrics },
     last_read_at: d.last_read_at,
     last_status: d.last_status,
+    temperature_limits: limits,
   }
 }
+
+export const limits = (warn_c: number, isDefault = false): TemperatureLimits => ({
+  warn_c,
+  crit_c: warn_c + 10,
+  default: isDefault,
+  crit_default: isDefault,
+})
 
 export type Sample = {
   drives: Drive[]
   metrics?: Record<string, Partial<Metrics> | null>
+  limits?: Record<string, TemperatureLimits>
   open?: number
   acknowledged?: number
   interval?: number | null // null = the settings cannot be read
@@ -77,7 +86,7 @@ export function service(sample: Sample) {
   return async (path: string): Promise<Response> => {
     const url = new URL(path, "http://127.0.0.1")
     const found = sample.drives.find((d) => url.pathname === `/api/drives/${d.id}`)
-    if (found) return json(200, detail(found, sample.metrics?.[found.id] ?? null))
+    if (found) return json(200, detail(found, sample.metrics?.[found.id] ?? null, sample.limits?.[found.id]))
     switch (url.pathname) {
       case "/api/drives":
         return json(200, { drives: sample.drives })

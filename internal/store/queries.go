@@ -117,6 +117,19 @@ func (s *Store) LatestSnapshots(deviceID string) (read, last *model.Snapshot, er
 	return read, last, err
 }
 
+// ReportedTemperatureLimits returns the temperature limits that a device reported
+// last, each nil if it never did. A later reading may lack them.
+func (s *Store) ReportedTemperatureLimits(deviceID string) (warn, crit *int, err error) {
+	for column, limit := range map[string]**int{"temp_warn_c": &warn, "temp_crit_c": &crit} {
+		err := s.db.QueryRow(`SELECT `+column+` FROM snapshots
+			WHERE device_id = ? AND status = 'ok' AND `+column+` IS NOT NULL ORDER BY id DESC LIMIT 1`, deviceID).Scan(limit)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, fmt.Errorf("temperature limits: %w", err)
+		}
+	}
+	return warn, crit, nil
+}
+
 // Sampled returns at most limit snapshots of a device taken from since to until,
 // in the order of their time. The period is divided into limit equal parts, and
 // each gives its last successful reading, or its last snapshot if none was

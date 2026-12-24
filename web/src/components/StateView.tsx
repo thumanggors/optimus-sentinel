@@ -1,6 +1,6 @@
-import type { ReactNode } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import type { ApiError } from "../api"
-import { clock } from "../format"
+import { clock, clockWithSeconds } from "../format"
 import type { Poll } from "../poll"
 
 type Props<T> = {
@@ -8,7 +8,7 @@ type Props<T> = {
   loading: string
   // What to show instead of the content when there is nothing in it yet.
   empty?: (data: T) => ReactNode | null
-  // false when the page already says that its data is old.
+  // false when the page already says so.
   notice?: boolean
   children: (data: T) => ReactNode
 }
@@ -18,15 +18,11 @@ type Props<T> = {
 export function StateView<T>({ poll, loading, empty, notice = true, children }: Props<T>) {
   const { data, error, at, reload } = poll
   if (data === null) {
-    return (
-      <div className="state" role="status">
-        {error === null ? <p>{loading}</p> : <Failure error={error} reload={reload} />}
-      </div>
-    )
+    return error === null ? <Loading text={loading} /> : <Failure error={error} reload={reload} />
   }
   return (
     <>
-      <div role="status">
+      <div className="notices" role="status">
         {error !== null && notice && <p className="notice">{oldData(error, clock(at!, new Date()))}</p>}
       </div>
       {empty?.(data) ?? children(data)}
@@ -36,16 +32,48 @@ export function StateView<T>({ poll, loading, empty, notice = true, children }: 
 
 const ended = "Sesi berakhir. Buka lagi lewat aplikasi Optimus Sentinel, atau jalankan sentinel open."
 
-function Failure({ error, reload }: { error: ApiError; reload(): void }) {
-  if (error.status === 401) return <p>{ended}</p> // asking again would not help
+export function Loading({ text }: { text: string }) {
   return (
-    <>
-      <p>{error.message}</p>
-      {error.status === 0 && <p className="dim">Pastikan service berjalan. Halaman ini mencoba lagi setiap menit.</p>}
-      <button type="button" onClick={reload}>
-        Coba lagi
-      </button>
-    </>
+    <div className="state">
+      <div role="status">
+        <p>{text}</p>
+      </div>
+    </div>
+  )
+}
+
+function Failure({ error, reload }: { error: ApiError; reload(): void }) {
+  const [asked, setAsked] = useState(false)
+  const [failedAgain, setFailedAgain] = useState<Date | null>(null)
+  useEffect(() => {
+    if (!asked) return // only an answer to the button is told, not each poll
+    setAsked(false)
+    setFailedAgain(new Date())
+    // Each failure is another error.
+  }, [error])
+
+  // Asking again would not help without a session.
+  const canRetry = error.status !== 401
+  const retry = () => {
+    if (asked) return
+    setAsked(true)
+    reload()
+  }
+  return (
+    <div className="state">
+      <div role="status">
+        <p>{canRetry ? error.message : ended}</p>
+        {error.status === 0 && <p className="dim">Pastikan service berjalan. Halaman ini mencoba lagi setiap menit.</p>}
+        {asked && <p>Mencoba lagi.</p>}
+        {canRetry && !asked && failedAgain && <p>Masih gagal, dicoba pukul {clockWithSeconds(failedAgain)}.</p>}
+      </div>
+      {canRetry && (
+        // Not disabled, which would take the focus away.
+        <button type="button" aria-disabled={asked} onClick={retry}>
+          Coba lagi
+        </button>
+      )}
+    </div>
   )
 }
 

@@ -1,8 +1,5 @@
 import type { DriveStatus } from "../api"
-import { count, statusText } from "../format"
-
-// The scores at which the status changes, see statusFor in internal/scoring.
-const limits = [40, 65, 85]
+import { count, scoreLimits, statusText } from "../format"
 
 const centre = 100
 const sweep = 270 // degrees, open at the bottom
@@ -26,7 +23,7 @@ export function Gauge({ score, status }: { score: number | null; status: DriveSt
         {score !== null && (
           <>
             <path className={`value status-${status}`} d={arc(76)} pathLength={100} strokeDasharray={`${score} 200`} />
-            {limits.map((limit) => {
+            {Object.values(scoreLimits).map((limit) => {
               const [x, y] = at(limit, 95)
               return (
                 <g key={limit}>

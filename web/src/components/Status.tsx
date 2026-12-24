@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import type { DriveStatus } from "../api"
+import type { Drive, DriveStatus } from "../api"
 import { statusText } from "../format"
 
 // Each status has a shape of its own, so that it can be told without colours.
@@ -30,5 +30,23 @@ export function StatusLabel({ status }: { status: DriveStatus }) {
       <StatusIcon status={status} />
       <span>{statusText(status)}</span>
     </span>
+  )
+}
+
+// ReadingMarks says what keeps the values of a drive from being its current ones.
+export function ReadingMarks({ drive }: { drive: Drive }) {
+  return (
+    <>
+      {drive.last_status === "failed" && (
+        <span className="status">
+          <svg className="icon read-failed" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2 2h12v12H2ZM5 5l6 6M11 5l-6 6" />
+          </svg>
+          <span>Pembacaan terakhir gagal</span>
+        </span>
+      )}
+      {drive.last_status === "standby" && <span className="tag">Sedang standby</span>}
+      {drive.stale && <span className="tag">Data usang</span>}
+    </>
   )
 }

@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import { api, drive, type Sample } from "../testdata"
+import { api, drive, limits, type Sample } from "../testdata"
 
 const minute = 60_000
 const forbidden = /\b(aman|sehat|optimal)\b|\u2014/i
@@ -23,6 +23,8 @@ const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 const minutesAgo = (n: number) => new Date(Date.now() - n * minute).toISOString()
 const text = (name: string) => screen.getByRole("region", { name }).textContent
 const card = (name: string) => within(screen.getByRole("region", { name: "Drive" })).getByRole("link", { name })
+const cards = () => within(screen.getByRole("region", { name: "Drive" })).getAllByRole("listitem")
+const rows = (name: string) => [...screen.getByRole("region", { name }).querySelectorAll("dl > div")].map((r) => r.textContent)
 const lost = () => vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")))
 
 async function open(sample: Sample) {
@@ -115,7 +117,7 @@ test("a card has all values, and says what is missing", async () => {
       drive({ id: "b/ c", model: null, score: null, status: "unknown", kind: "unknown", temperature_c: null, stale: true, last_read_at: null }),
     ],
   })
-  const [a, b] = within(screen.getByRole("region", { name: "Drive" })).getAllByRole("listitem")
+  const [b, a] = cards()
   for (const part of ["Model a", "HDD", "Perlu diperhatikan", "84", "37 °C", "5 menit lalu"]) expect(a!.textContent).toContain(part)
   expect(a!.textContent).not.toContain("Data usang")
   for (const part of ["Model tidak tersedia", "Jenis tidak tersedia", "Tidak bisa dinilai", "Skortidak tersedia", "Suhutidak tersedia", "belum pernah", "Data usang"])
@@ -127,40 +129,130 @@ test("one value per drive at the bottom", async () => {
   await open({
     drives: [drive({ id: "a", temperature_c: 71 }), drive({ id: "b" }), drive({ id: "c", temperature_c: null })],
     metrics: {
-      a: { temp_warn_c: 70, bytes_written: 85.3e12, media_errors: 0, error_log_entries: 3, crc_errors: 2, pending_sectors: 1 },
+      a: { bytes_written: 85.3e12, media_errors: 0, error_log_entries: 3, crc_errors: 2, pending_sectors: 1 },
       b: { bytes_written: 0, media_errors: 0 },
       c: null,
     },
+    limits: { a: limits(70), b: limits(70, true) },
   })
-  expect(text("Suhu")).toBe("SuhuModel a71 °Cdi atas ambang 70 °CModel b37 °CModel ctidak tersedia")
-  expect(text("Data tertulis")).toBe("Data tertulisModel a85,3 TBModel b0 BModel ctidak tersedia")
-  expect(text("Counter error")).toBe(
-    "Counter errorModel a1Sektor pending, dan 2 counter lainModel b0di semua counter yang dilaporkanModel ctidak tersedia",
-  )
+  expect(rows("Suhu")).toEqual(["Model a71 °Cdi atas ambang 70 °C", "Model b37 °Cambang bawaan 70 °C", "Model ctidak tersedia"])
+  expect(rows("Data tertulis")).toEqual(["Model a85,3 TB", "Model b0 B", "Model ctidak tersedia"])
+  expect(rows("Counter error")).toEqual([
+    "Model a1Sektor pending, dan 2 counter lain",
+    "Model b0di semua counter yang dilaporkan",
+    "Model ctidak tersedia",
+  ])
 })
 
 test("only a temperature above the limit is marked", async () => {
   await open({
-    drives: [drive({ id: "a", temperature_c: 70 }), drive({ id: "b", temperature_c: 71 }), drive({ id: "c", temperature_c: 90 })],
-    metrics: { a: { temp_warn_c: 70 }, b: { temp_warn_c: 70 }, c: { temp_warn_c: 0 } },
+    drives: [drive({ id: "a", temperature_c: 70 }), drive({ id: "b", temperature_c: 71 }), drive({ id: "c", temperature_c: 56, kind: "HDD" })],
+    limits: { a: limits(70), b: limits(70), c: limits(50, true) },
   })
-  const cards = within(screen.getByRole("region", { name: "Drive" })).getAllByRole("listitem")
-  expect(cards.map((c) => c.textContent!.includes("di atas ambang"))).toEqual([false, true, false])
-  expect(text("Suhu")).toContain("Model a70 °Cambang 70 °C")
+  expect(cards().map((c) => /di atas ambang( bawaan)?/.exec(c.textContent!)?.[0])).toEqual([
+    undefined,
+    "di atas ambang",
+    "di atas ambang bawaan",
+  ])
+  expect(document.querySelectorAll(".hot")).toHaveLength(4)
+  expect(rows("Suhu")).toEqual(["Model a70 °Cambang 70 °C", "Model b71 °Cdi atas ambang 70 °C", "Model c56 °Cdi atas ambang bawaan 50 °C"])
 })
 
-test("details that cannot be read leave the rest in place", async () => {
-  const fetch = api({ drives: [drive({ id: "a" })] })
-  const usual = fetch.getMockImplementation()!
-  fetch.mockImplementation(async (path) =>
-    path === "/api/drives/a" ? new Response('{"error":"kesalahan internal"}', { status: 500 }) : usual(path),
+test("a failed reading, a sleeping drive and old data are marked wherever values are", async () => {
+  await open({
+    drives: [
+      drive({ id: "a", last_status: "failed" }),
+      drive({ id: "b", last_status: "standby" }),
+      drive({ id: "c", stale: true, last_status: "failed" }),
+      drive({ id: "d" }),
+    ],
+    metrics: { a: { bytes_written: 0 } },
+  })
+  const marks = (texts: (string | null)[]) =>
+    texts.map((t) => ["Pembacaan terakhir gagal", "Sedang standby", "Data usang"].filter((m) => t!.includes(m)))
+  const want = [["Pembacaan terakhir gagal"], ["Sedang standby"], ["Pembacaan terakhir gagal", "Data usang"], []]
+  expect(marks(cards().map((c) => c.textContent))).toEqual(want)
+  for (const panel of ["Suhu", "Data tertulis", "Counter error"]) expect(marks(rows(panel))).toEqual(want)
+  // The gauge shows the first of them.
+  const gauge = screen.getByRole("region", { name: "Skor drive terendah" })
+  expect(gauge.textContent).toContain("Pembacaan terakhir gagal")
+  expect(gauge.querySelector(".icon.read-failed")).not.toBeNull()
+  expect(cards()[0]!.querySelector(".icon.read-failed")).not.toBeNull()
+  expect(cards()[1]!.querySelector(".icon.read-failed")).toBeNull()
+})
+
+test("the drives are ordered by risk everywhere", async () => {
+  await open({
+    drives: [drive({ id: "a" }), drive({ id: "b", score: null, status: "unknown" }), drive({ id: "c", score: 10, status: "critical" })],
+  })
+  const order = ["Model c", "Model b", "Model a"]
+  expect(cards().map((c) => c.querySelector("h3")!.textContent)).toEqual(order)
+  expect(rows("Suhu").map((r) => r!.slice(0, 7))).toEqual(order)
+})
+
+const refusing = (path: string, usual: (path: string) => Promise<Response>) =>
+  vi.stubGlobal("fetch", async (p: string) =>
+    p.startsWith(path) ? new Response('{"error":"kesalahan internal"}', { status: 500 }) : usual(p),
   )
+
+test("details that cannot be read leave the rest in place", async () => {
+  const usual = api({ drives: [drive({ id: "a" })] })
+  refusing("/api/drives/a", usual)
   render(<App />)
   await pass(0)
   await pass(0)
   card("Model a")
   screen.getByText("kesalahan internal")
+  expect(rows("Suhu")).toEqual(["Model a37 °C"])
   expect(screen.queryByRole("region", { name: "Counter error" })).toBeNull()
+})
+
+test("one drive without details does not take those of the others away", async () => {
+  const usual = api({ drives: [drive({ id: "a" }), drive({ id: "b" })], metrics: { b: { bytes_written: 1e12, media_errors: 0 } }, limits: { b: limits(70) } })
+  refusing("/api/drives/a", usual)
+  render(<App />)
+  await pass(0)
+  await pass(0)
+  expect(rows("Suhu")).toEqual(["Model a37 °C", "Model b37 °Cambang 70 °C"])
+  expect(rows("Data tertulis")).toEqual(["Model atidak tersedia", "Model b1 TB"])
+  expect(rows("Counter error")[0]).toBe("Model atidak tersedia")
+})
+
+test("details older than the list have a notice of their own", async () => {
+  const usual = api({ drives: [drive({ id: "a" })] })
+  render(<App />)
+  await pass(0)
+  await pass(0)
+  refusing("/api/drives/a", usual)
+  await pass(minute)
+  screen.getByText(/^Data tidak bisa diperbarui .* 14\.05$/)
+  lost()
+  await pass(minute)
+  screen.getByText("Tidak terhubung ke service, data terakhir dari 14.06")
+  screen.getByText("Tidak terhubung ke service, data terakhir dari 14.05")
+})
+
+test("one notice when list and details are of the same age", async () => {
+  await open({ drives: [drive({ id: "a" })] })
+  lost()
+  await pass(minute)
+  expect(screen.getAllByText(/data terakhir dari/)).toHaveLength(1)
+})
+
+test("trying again says that it runs, and that it failed again", async () => {
+  lost()
+  render(<App />)
+  await pass(0)
+  const button = screen.getByRole("button", { name: "Coba lagi" })
+  const said = () => screen.getByText("Tidak terhubung ke service Optimus Sentinel.").closest('[role="status"]')!.textContent
+  expect(said()).not.toContain("Masih gagal")
+  vi.stubGlobal("fetch", () => new Promise(() => {}))
+  act(() => button.click())
+  expect(said()).toContain("Mencoba lagi")
+  expect(button.getAttribute("aria-disabled")).toBe("true")
+  await pass(10_000) // the time limit of a request
+  expect(said()).toContain("Masih gagal, dicoba pukul 14.05.10.")
+  expect(button.getAttribute("aria-disabled")).toBe("false")
 })
 
 test.each([
@@ -172,6 +264,31 @@ test.each([
 ])("%d open and %d acknowledged alerts", async (opened, acknowledged, label) => {
   await open({ drives: [], open: opened, acknowledged })
   screen.getByText(label)
+})
+
+test.each([
+  ["open", 2, "Sedikitnya 1 alert aktif"],
+  ["acknowledged", 2, "Sedikitnya 2 alert aktif"],
+  ["acknowledged", 0, "Jumlah alert tidak tersedia"],
+])("only the %s alerts cannot be read", async (state, opened, label) => {
+  refusing(`/api/alerts?state=${state}`, api({ drives: [], open: opened, acknowledged: 1 }))
+  render(<App />)
+  await pass(0)
+  await pass(0)
+  screen.getByText(label)
+})
+
+test("a reading from the future is not the newest", async () => {
+  await open({ drives: [drive({ id: "a", last_read_at: minutesAgo(-60) }), drive({ id: "b", last_read_at: minutesAgo(50) })] })
+  screen.getByText("Terakhir dibaca 50 menit lalu")
+  screen.getByText(/Lebih lama dari 45 menit/)
+  expect(cards()[0]!.textContent).toContain("waktu tidak diketahui")
+})
+
+test("no usable time at all is a warning, also without a known interval", async () => {
+  await open({ drives: [drive({ id: "a", last_read_at: minutesAgo(-60) }), drive({ id: "b", last_read_at: null })], interval: null })
+  screen.getByText("Terakhir dibaca: waktu tidak diketahui")
+  screen.getByText(/Periksa jam komputer/)
 })
 
 test("last read is the newest of all drives", async () => {

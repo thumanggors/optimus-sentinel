@@ -13,8 +13,14 @@ export async function noOverflow(page: Page) {
     const root = document.documentElement
     const found = [...document.querySelectorAll<HTMLElement>("body *")].filter((e) => {
       const box = e.getBoundingClientRect()
-      const clips = getComputedStyle(e).overflowX !== "visible" && e.scrollWidth > e.clientWidth + 1
-      return clips || box.right > root.clientWidth + 1 || box.left < -1
+      const style = getComputedStyle(e)
+      const clips = style.overflowX !== "visible" && e.scrollWidth > e.clientWidth + 1
+      // What scrolls can still be read. A line may be a bit higher than its box.
+      const hides = style.overflowY === "hidden" || style.overflowY === "clip"
+      const hasText = [...e.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== "")
+      const room = hides ? 1 : parseFloat(style.fontSize) / 3
+      const cutBelow = e instanceof HTMLElement && e.clientHeight > 0 && (hides || hasText) && e.scrollHeight > e.clientHeight + room
+      return clips || cutBelow || box.right > root.clientWidth + 1 || box.left < -1
     })
     return [root.scrollWidth - root.clientWidth, ...found.map((e) => e.outerHTML.slice(0, 120))]
   })

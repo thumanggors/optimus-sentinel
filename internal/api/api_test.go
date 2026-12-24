@@ -428,7 +428,7 @@ func TestDriveWithoutDataIsNull(t *testing.T) {
 		}
 	}
 	detail := e.json("GET", "/api/drives/"+id, "")
-	for _, k := range []string{"assessment", "metrics"} {
+	for _, k := range []string{"assessment", "metrics", "temperature_limits"} {
 		if v, ok := detail[k]; !ok || v != nil {
 			t.Errorf("%s = %v, %v", k, v, ok)
 		}
@@ -489,6 +489,35 @@ func TestDriveDetail(t *testing.T) {
 		e.call(404, "GET", target, "")
 	}
 	e.call(404, "PUT", "/api/drives/none/rating", `{"rating_tbw_bytes": 1}`)
+}
+
+// The answer must agree with scoring, which keeps the last limits a drive reported.
+func TestTemperatureLimits(t *testing.T) {
+	p := model.Ptr[int]
+	limits := func(warn, crit *int) model.Metrics { return model.Metrics{TempWarnC: warn, TempCritC: crit} }
+	for name, c := range map[string]struct {
+		kind     model.Kind
+		readings []model.Metrics
+		want     string
+	}{
+		"reported":         {"SSD", []model.Metrics{limits(p(65), p(75))}, "map[crit_c:75 crit_default:false default:false warn_c:65]"},
+		"default of a HDD": {"HDD", []model.Metrics{{}}, "map[crit_c:60 crit_default:true default:true warn_c:50]"},
+		"unknown kind":     {"unknown", []model.Metrics{{}}, "map[crit_c:80 crit_default:true default:true warn_c:70]"},
+		"0 is no limit":    {"SSD", []model.Metrics{limits(p(0), p(75))}, "map[crit_c:75 crit_default:false default:true warn_c:70]"},
+		"no longer reported": {"SSD", []model.Metrics{limits(p(60), p(68)), limits(nil, p(66)), {}},
+			"map[crit_c:66 crit_default:false default:false warn_c:60]"},
+	} {
+		e := newEnv(t)
+		id, _, err := e.store.UpsertDevice("k", model.Device{Kind: c.kind})
+		e.must(err)
+		for i, m := range c.readings {
+			e.snapshot(id, t0.Add(time.Duration(i-10)*time.Minute), "ok", m)
+		}
+		e.snapshot(id, t0, "failed", model.Metrics{})
+		if got := fmt.Sprint(e.json("GET", "/api/drives/"+id, "")["temperature_limits"]); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+	}
 }
 
 func TestHistory(t *testing.T) {

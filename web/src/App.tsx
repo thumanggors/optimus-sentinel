@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import type { Drive, Settings, Status } from "./api"
+import { Loading } from "./components/StateView"
 import { Sidebar } from "./components/Sidebar"
 import { Overview } from "./pages/Overview"
 import { pollEvery, usePoll } from "./poll"
@@ -33,7 +34,12 @@ export function App() {
   }, [])
 
   // The key makes every page ask again with the new session.
-  return opened > 0 && <Dashboard key={opened} route={route} />
+  if (opened > 0) return <Dashboard key={opened} route={route} />
+  return (
+    <main>
+      <Loading text="Memuat dashboard." />
+    </main>
+  )
 }
 
 function Dashboard({ route }: { route: Route }) {

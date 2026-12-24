@@ -77,6 +77,16 @@ export type DriveDetail = {
   metrics: Metrics | null // of the last successful reading
   last_read_at: string | null
   last_status: ReadStatus | null
+  temperature_limits: TemperatureLimits | null // null before the first successful reading
+}
+
+// The highest temperatures that scoring accepts. They are defaults when the drive
+// reports none, which may be so for only one of them.
+export type TemperatureLimits = {
+  warn_c: number
+  crit_c: number
+  default: boolean // about warn_c
+  crit_default: boolean
 }
 
 export type Device = {

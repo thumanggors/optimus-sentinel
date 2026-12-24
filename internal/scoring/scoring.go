@@ -79,7 +79,7 @@ func Assess(in Input) Assessment {
 	}
 	reasons := latestReasons(known, smartFailed(in.Device.Protocol, oks))
 	reasons = append(reasons, trendReasons(oks, base)...)
-	warn, crit := temperatureLimits(in.Device.Kind, known)
+	warn, crit := TemperatureLimits(in.Device.Kind, known.TempWarnC, known.TempCritC)
 	a.Reasons = append(slices.Clone(reasons), temperatureReasons(oks, warn, crit, temperatureSamples)...)
 
 	reported := reportedRules(latest.Metrics, known)
@@ -114,8 +114,8 @@ func Assess(in Input) Assessment {
 		a.Clear["wear_used"] = *m.PercentageUsed < WornOutPct
 	}
 	if m.TemperatureC != nil {
-		a.Clear["temp_warning"] = *m.TemperatureC <= warn.limit
-		a.Clear["temp_critical"] = *m.TemperatureC <= crit.limit
+		a.Clear["temp_warning"] = *m.TemperatureC <= warn.C
+		a.Clear["temp_critical"] = *m.TemperatureC <= crit.C
 	}
 	switch {
 	case a.Score != nil:

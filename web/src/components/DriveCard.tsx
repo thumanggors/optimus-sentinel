@@ -1,10 +1,10 @@
-import type { Drive } from "../api"
+import type { Drive, TemperatureLimits } from "../api"
 import { ago, count, kindText, modelText, temperature } from "../format"
 import { driveHref } from "../route"
-import { StatusLabel } from "./Status"
+import { ReadingMarks, StatusLabel } from "./Status"
 
-// limit is the temperature above which the drive itself warns, null if unknown.
-export function DriveCard({ drive, limit, now }: { drive: Drive; limit: number | null; now: Date }) {
+// limits are null as long as they are not known.
+export function DriveCard({ drive, limits, now }: { drive: Drive; limits: TemperatureLimits | null; now: Date }) {
   return (
     <li className="card">
       <div className="card-head">
@@ -15,7 +15,7 @@ export function DriveCard({ drive, limit, now }: { drive: Drive; limit: number |
           <span className="dim">{kindText(drive.kind)}</span>
         </div>
         <StatusLabel status={drive.status} />
-        {drive.stale && <span className="tag">Data usang</span>}
+        <ReadingMarks drive={drive} />
       </div>
       <dl className="card-values">
         <div>
@@ -25,7 +25,7 @@ export function DriveCard({ drive, limit, now }: { drive: Drive; limit: number |
         <div>
           <dt>Suhu</dt>
           <dd className={drive.temperature_c === null ? "na" : undefined}>
-            <Temperature value={drive.temperature_c} limit={limit} />
+            <Temperature value={drive.temperature_c} limits={limits} />
           </dd>
         </div>
         <div>
@@ -37,15 +37,19 @@ export function DriveCard({ drive, limit, now }: { drive: Drive; limit: number |
   )
 }
 
-export function isHot(value: number | null, limit: number | null): boolean {
-  return value !== null && limit !== null && value > limit
+export function isHot(value: number | null, limits: TemperatureLimits | null): boolean {
+  return value !== null && limits !== null && value > limits.warn_c
 }
 
-function Temperature({ value, limit }: { value: number | null; limit: number | null }) {
-  if (!isHot(value, limit)) return temperature(value)
+export function limitName(limits: TemperatureLimits): string {
+  return limits.default ? "ambang bawaan" : "ambang"
+}
+
+function Temperature({ value, limits }: { value: number | null; limits: TemperatureLimits | null }) {
+  if (limits === null || !isHot(value, limits)) return temperature(value)
   return (
     <>
-      <span className="hot">{temperature(value)}</span> <small>di atas ambang</small>
+      <span className="hot">{temperature(value)}</span> <small>di atas {limitName(limits)}</small>
     </>
   )
 }

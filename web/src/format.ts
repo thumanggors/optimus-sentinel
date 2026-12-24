@@ -6,6 +6,7 @@ const locale = "id-ID"
 const whole = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 })
 const oneDecimal = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 })
 const timeOfDay = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" })
+const exactTime = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 const dayAndTime = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 
 export function count(v: number | null): string {
@@ -30,9 +31,16 @@ export function bytes(v: number | null): string {
 }
 
 const minute = 60_000
+export const timeUnknown = "waktu tidak diketahui"
+
+// isUsableTime is false for a time too far in the future, which a wrong clock gave.
+export function isUsableTime(iso: string, now: Date): boolean {
+  return Date.parse(iso) <= now.getTime() + 5 * minute
+}
 
 export function ago(iso: string | null, now: Date): string {
   if (iso === null) return "belum pernah"
+  if (!isUsableTime(iso, now)) return timeUnknown
   const minutes = Math.floor((now.getTime() - Date.parse(iso)) / minute)
   if (minutes < 1) return "baru saja" // or a clock that is slightly behind
   if (minutes < 60) return `${minutes} menit lalu`
@@ -43,6 +51,10 @@ export function ago(iso: string | null, now: Date): string {
 // clock is the time of at, with its day if that is not today.
 export function clock(at: Date, now: Date): string {
   return (at.toDateString() === now.toDateString() ? timeOfDay : dayAndTime).format(at)
+}
+
+export function clockWithSeconds(at: Date): string {
+  return exactTime.format(at)
 }
 
 const statusTexts: Record<Drive["status"], string> = {
@@ -79,6 +91,19 @@ export const counterLabels: [keyof ErrorCounters, string][] = [
   ["crc_errors", "Kesalahan CRC"],
   ["error_log_entries", "Entri log kesalahan"],
 ]
+
+// The scores at which the status changes, see statusFor in internal/scoring.
+export const scoreLimits = { critical: 40, elevatedRisk: 65, attention: 85 }
+
+// byRisk orders drives by score. Those that cannot be assessed come after the
+// critical ones.
+export function byRisk(drives: Drive[]): Drive[] {
+  const rank = ({ score }: Drive) => (score === null ? scoreLimits.critical - 0.5 : score)
+  return drives.toSorted(
+    (a, b) =>
+      rank(a) - rank(b) || modelText(a.model).localeCompare(modelText(b.model), locale) || (a.id < b.id ? -1 : 1),
+  )
+}
 
 // lowest returns the drive with the lowest score, or null if none has one.
 export function lowest(drives: Drive[]): Drive | null {

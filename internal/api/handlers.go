@@ -19,6 +19,7 @@ import (
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
 	"optimus-sentinel/internal/version"
@@ -166,6 +167,15 @@ func (s *server) drive(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internal(w, err)
 		return
+	}
+	if detail.Metrics != nil {
+		reportedWarn, reportedCrit, err := s.Store.ReportedTemperatureLimits(d.ID)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		warn, crit := scoring.TemperatureLimits(d.Kind, reportedWarn, reportedCrit)
+		detail.TemperatureLimits = &temperatureLimitsDTO{WarnC: warn.C, CritC: crit.C, WarnDefault: warn.Default, CritDefault: crit.Default}
 	}
 	reply(w, detail)
 }

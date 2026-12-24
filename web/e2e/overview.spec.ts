@@ -89,6 +89,24 @@ for (const width of widths) {
   })
 }
 
+// The check above has to find what it is there for.
+for (const [name, style] of [
+  ["hidden", ".card { height: 2rem; overflow: hidden }"],
+  ["spilling", "h1 { height: 0.5rem }"],
+  ["too wide", ".card { width: 200vw }"],
+] as const) {
+  test(`cut off text is noticed: ${name}`, async ({ page, server }) => {
+    await open(page, server, 1280)
+    await loaded(page)
+    await page.evaluate((css) => {
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync(css)
+      document.adoptedStyleSheets.push(sheet)
+    }, style)
+    await expect(noOverflow(page)).rejects.toThrow()
+  })
+}
+
 test("motion only for those who want it", async ({ page, server }) => {
   const moving = () =>
     page.evaluate(

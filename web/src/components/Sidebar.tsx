@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import type { Drive } from "../api"
-import { ago, count, NA } from "../format"
+import { ago, count, isUsableTime, NA, timeUnknown } from "../format"
 import type { Route } from "../route"
 import { StatusIcon } from "./Status"
 
@@ -69,23 +69,36 @@ const minute = 60_000
 function LastRead({ drives, intervalMinutes }: Pick<Props, "drives" | "intervalMinutes">) {
   if (drives === null) return <p className="last-read">Terakhir dibaca: {NA}</p>
   const now = new Date()
-  const newest = drives
-    .map((d) => d.last_read_at)
-    .filter((t) => t !== null)
-    .reduce<string | null>((a, b) => (a !== null && Date.parse(a) >= Date.parse(b) ? a : b), null)
-  if (newest === null) return <p className="last-read">Terakhir dibaca: {ago(null, now)}</p>
+  const times = drives.map((d) => d.last_read_at).filter((t) => t !== null)
+  if (times.length === 0) return <p className="last-read">Terakhir dibaca: {ago(null, now)}</p>
 
+  const usable = times.filter((t) => isUsableTime(t, now))
+  if (usable.length === 0) {
+    return (
+      <Late text={`Terakhir dibaca: ${timeUnknown}`}>
+        Waktu pembacaan lebih maju dari jam komputer ini. Periksa jam komputer.
+      </Late>
+    )
+  }
+  const newest = usable.reduce((a, b) => (Date.parse(a) >= Date.parse(b) ? a : b))
+  const text = `Terakhir dibaca ${ago(newest, now)}`
   const limit = intervalMinutes === null ? null : 3 * intervalMinutes
-  const late = limit !== null && now.getTime() - Date.parse(newest) > limit * minute
+  if (limit === null || now.getTime() - Date.parse(newest) <= limit * minute) return <p className="last-read">{text}</p>
+  return (
+    <Late text={text}>
+      Lebih lama dari {count(limit)} menit. Service mungkin berhenti, atau semua drive sedang standby.
+    </Late>
+  )
+}
+
+function Late({ text, children }: { text: string; children: ReactNode }) {
   return (
     <div className="last-read">
-      <p>Terakhir dibaca {ago(newest, now)}</p>
-      {late && (
-        <p className="late">
-          <StatusIcon status="attention" />
-          <span>Lebih lama dari {count(limit)} menit. Service mungkin berhenti, atau semua drive sedang tidur.</span>
-        </p>
-      )}
+      <p>{text}</p>
+      <p className="late">
+        <StatusIcon status="attention" />
+        <span>{children}</span>
+      </p>
     </div>
   )
 }

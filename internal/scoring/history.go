@@ -146,29 +146,31 @@ func reference(base []model.Snapshot, window time.Duration, field func(model.Met
 	return ref
 }
 
-// temperatureLimit is the highest temperature that is still fine.
-type temperatureLimit struct {
-	limit  int
-	source string
+// TemperatureLimit is the highest temperature that is still fine. It is a default
+// when the drive reports none.
+type TemperatureLimit struct {
+	C       int
+	Default bool
 }
 
-// temperatureLimits prefers the limits that the drive reports.
-func temperatureLimits(kind model.Kind, m model.Metrics) (warn, crit temperatureLimit) {
-	pick := func(drive *int, fallback int) temperatureLimit {
+// TemperatureLimits returns the limits that the rules use. warn and crit are those
+// that the drive reported last, or nil.
+func TemperatureLimits(kind model.Kind, warn, crit *int) (warning, critical TemperatureLimit) {
+	pick := func(drive *int, fallback int) TemperatureLimit {
 		if drive != nil && *drive > 0 {
-			return temperatureLimit{*drive, "ambang drive"}
+			return TemperatureLimit{C: *drive}
 		}
-		return temperatureLimit{fallback, "ambang default"}
+		return TemperatureLimit{C: fallback, Default: true}
 	}
 	if kind == "HDD" {
-		return pick(m.TempWarnC, 50), pick(m.TempCritC, 60)
+		return pick(warn, 50), pick(crit, 60)
 	}
-	return pick(m.TempWarnC, 70), pick(m.TempCritC, 80)
+	return pick(warn, 70), pick(crit, 80)
 }
 
 // temperatureReasons fires when the last n samples with a temperature are all
 // above a limit. The critical rule replaces the warning rule.
-func temperatureReasons(oks []model.Snapshot, warn, crit temperatureLimit, n int) []Reason {
+func temperatureReasons(oks []model.Snapshot, warn, crit TemperatureLimit, n int) []Reason {
 	var recent []int // newest first
 	for _, s := range slices.Backward(oks) {
 		if t := s.Metrics.TemperatureC; t != nil {
@@ -181,15 +183,19 @@ func temperatureReasons(oks []model.Snapshot, warn, crit temperatureLimit, n int
 	if len(recent) < n {
 		return nil
 	}
-	fire := func(rule, label string, points int, l temperatureLimit) []Reason {
+	fire := func(rule, label string, points int, l TemperatureLimit) []Reason {
+		source := "ambang drive"
+		if l.Default {
+			source = "ambang default"
+		}
 		return []Reason{penalty(rule, points, uint64(max(0, recent[0])),
 			fmt.Sprintf("Suhu %d°C di atas batas %s (%s %d°C) pada %d pembacaan terakhir",
-				recent[0], label, l.source, l.limit, n))}
+				recent[0], label, source, l.C, n))}
 	}
 	switch coolest := slices.Min(recent); {
-	case coolest > crit.limit:
+	case coolest > crit.C:
 		return fire("temp_critical", "kritis", 25, crit)
-	case coolest > warn.limit:
+	case coolest > warn.C:
 		return fire("temp_warning", "peringatan", 10, warn)
 	}
 	return nil

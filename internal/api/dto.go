@@ -31,6 +31,16 @@ type driveDetailDTO struct {
 	Metrics    *metricsDTO       `json:"metrics"` // of the last successful reading
 	LastReadAt *time.Time        `json:"last_read_at"`
 	LastStatus *model.ReadStatus `json:"last_status"`
+	// Those that scoring uses. nil before the first successful reading.
+	TemperatureLimits *temperatureLimitsDTO `json:"temperature_limits"`
+}
+
+type temperatureLimitsDTO struct {
+	WarnC int `json:"warn_c"`
+	CritC int `json:"crit_c"`
+	// Whether the drive does not report that limit itself.
+	WarnDefault bool `json:"default"`
+	CritDefault bool `json:"crit_default"`
 }
 
 type deviceDTO struct {

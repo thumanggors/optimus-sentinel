@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,8 +79,16 @@ func (r *running) quit() {
 	}
 }
 
-// drives opens the URL as the page does and returns the drives.
-func (r *running) drives(url string) []any {
+type driveID struct{ ID string }
+
+func (r *running) drives(url string) []driveID {
+	r.t.Helper()
+	_, _, drives := r.open(url)
+	return drives
+}
+
+// open opens the URL as the page does, and returns the session and the drives.
+func (r *running) open(url string) (base, key string, drives []driveID) {
 	r.t.Helper()
 	base, code, ok := strings.Cut(url, "/#code=")
 	if !ok {
@@ -87,9 +96,9 @@ func (r *running) drives(url string) []any {
 	}
 	var opened struct{ Session string }
 	r.fetch("POST", base+"/api/session", "", `{"code": "`+code+`"}`, &opened)
-	var list struct{ Drives []any }
+	var list struct{ Drives []driveID }
 	r.fetch("GET", base+"/api/drives", opened.Session, "", &list)
-	return list.Drives
+	return base, opened.Session, list.Drives
 }
 
 func (r *running) fetch(method, url, key, body string, out any) {
@@ -118,14 +127,27 @@ func TestServesSampleDrives(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, "api.token")); err != nil {
 		t.Error(err)
 	}
-	if n := len(r.drives(first)); n != 5 {
-		t.Errorf("%d drives", n)
+	base, key, drives := r.open(first)
+	if len(drives) != 5 {
+		t.Errorf("%d drives", len(drives))
 	}
+	var defaults []bool
+	for _, d := range drives {
+		var detail struct {
+			Limits struct{ Default bool } `json:"temperature_limits"`
+		}
+		r.fetch("GET", base+"/api/drives/"+d.ID, key, "", &detail)
+		defaults = append(defaults, detail.Limits.Default)
+	}
+	slices.SortFunc(defaults, func(a, b bool) int { return strings.Compare(strconv.FormatBool(a), strconv.FormatBool(b)) })
 	io.WriteString(r.in, "\n")
 	if second := r.value("URL"); second == first || len(r.drives(second)) != 5 {
 		t.Errorf("second URL %s", second)
 	}
 	r.quit()
+	if want := []bool{false, false, false, true, true}; !slices.Equal(defaults, want) {
+		t.Errorf("drives with default temperature limits: %v, want %v", defaults, want)
+	}
 	if _, err := os.Stat(folder); !os.IsNotExist(err) {
 		t.Errorf("folder left behind: %v", err)
 	}
