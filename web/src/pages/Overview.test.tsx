@@ -213,9 +213,38 @@ test("one drive without details does not take those of the others away", async (
   render(<App />)
   await pass(0)
   await pass(0)
-  expect(rows("Suhu")).toEqual(["Model a37 °C", "Model b37 °Cambang 70 °C"])
-  expect(rows("Data tertulis")).toEqual(["Model atidak tersedia", "Model b1 TB"])
-  expect(rows("Counter error")[0]).toBe("Model atidak tersedia")
+  const missing = "Model aRincian tidak bisa dibaca"
+  expect(rows("Suhu")).toEqual([`${missing}37 °C`, "Model b37 °Cambang 70 °C"])
+  expect(rows("Data tertulis")).toEqual([`${missing}tidak tersedia`, "Model b1 TB"])
+  expect(rows("Counter error")[0]).toBe(`${missing}tidak tersedia`)
+  expect(cards().map((c) => c.textContent!.includes("Rincian tidak bisa dibaca"))).toEqual([true, false])
+})
+
+test("a drive whose details fail later keeps the previous ones, marked as such", async () => {
+  const sample = {
+    drives: [drive({ id: "a", temperature_c: 71 }), drive({ id: "b" })],
+    metrics: { a: { bytes_written: 1e12, media_errors: 4 }, b: { bytes_written: 2e12, media_errors: 0 } },
+    limits: { a: limits(70), b: limits(70) },
+  }
+  const usual = await open(sample)
+  refusing("/api/drives/a", usual)
+  for (const _ of [1, 2]) {
+    await pass(minute)
+    const old = "Model aRincian tidak bisa diperbarui"
+    expect(rows("Suhu")).toEqual([`${old}71 °Cdi atas ambang 70 °C`, "Model b37 °Cambang 70 °C"])
+    expect(rows("Data tertulis")).toEqual([`${old}1 TB`, "Model b2 TB"])
+    expect(rows("Counter error")[0]).toBe(`${old}4Kesalahan media`)
+    expect(cards()[0]!.textContent).toContain("di atas ambang")
+  }
+  // Another drive starts the details over, but what is known of this one stays.
+  refusing("/api/drives/a", api({ ...sample, drives: [...sample.drives, drive({ id: "c" })] }))
+  await pass(minute)
+  await pass(0)
+  expect(rows("Data tertulis")).toEqual(["Model aRincian tidak bisa diperbarui1 TB", "Model b2 TB", "Model ctidak tersedia"])
+  api(sample)
+  await pass(minute)
+  await pass(0)
+  expect(screen.queryByText(/Rincian tidak bisa/)).toBeNull()
 })
 
 test("details older than the list have a notice of their own", async () => {

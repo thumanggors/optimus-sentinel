@@ -1,9 +1,9 @@
-import { type ReactNode, useId } from "react"
+import { type ReactNode, useId, useRef } from "react"
 import { type Alert, type ApiError, call, type Drive, type DriveDetail, type ErrorCounters, type TemperatureLimits } from "../api"
 import { DriveCard, isHot, limitName } from "../components/DriveCard"
 import { Gauge } from "../components/Gauge"
 import { StateView } from "../components/StateView"
-import { ReadingMarks, StatusIcon, StatusLabel } from "../components/Status"
+import { DetailsMark, ReadingMarks, StatusIcon, StatusLabel } from "../components/Status"
 import { byRisk, bytes, confidenceText, count, counterLabels, lowest, modelText, NA, temperature } from "../format"
 import { type Poll, pollEvery, usePoll, usePolling } from "../poll"
 import { driveHref } from "../route"
@@ -70,21 +70,34 @@ function AlertPill({ open, seen }: { open: Poll<AlertList>; seen: Poll<AlertList
   )
 }
 
-type Details = Map<string, DriveDetail | null> // null = could not be read
+// failed: the last request failed, and data, if any, is from an earlier one.
+type Detail = { data: DriveDetail | null; failed: boolean }
+type Details = Map<string, Detail>
 
-async function readDetails(ids: string[]): Promise<Details> {
+// readDetails also keeps the details it gets in known, for when a later request fails.
+async function readDetails(ids: string[], known: Map<string, DriveDetail>): Promise<Details> {
   const answers = await Promise.allSettled(ids.map((id) => call<DriveDetail>("GET", `/api/drives/${encodeURIComponent(id)}`)))
   const failures = answers.filter((a) => a.status === "rejected")
   if (failures.length === ids.length) throw failures[0]!.reason as ApiError
-  return new Map(answers.map((a, i) => [ids[i]!, a.status === "fulfilled" ? a.value : null]))
+  return new Map(
+    answers.map((a, i) => {
+      const id = ids[i]!
+      if (a.status === "fulfilled") known.set(id, a.value)
+      return [id, { data: known.get(id) ?? null, failed: a.status === "rejected" }]
+    }),
+  )
 }
 
 // noticeOf is the time of the old data that the page has a notice about, if any.
 function Drives({ drives, noticeOf }: { drives: Drive[]; noticeOf: Date | null }) {
   // The list has neither temperature limits nor counters.
   const ids = drives.map((d) => d.id).sort()
-  const details = usePolling<Details>(ids.join("\n"), () => readDetails(ids), pollEvery)
-  const limitsOf = (d: Drive) => details.data?.get(d.id)?.temperature_limits ?? null
+  const known = useRef(new Map<string, DriveDetail>())
+  const details = usePolling<Details>(ids.join("\n"), () => readDetails(ids, known.current), pollEvery)
+  const detailOf = (d: Drive) => details.data?.get(d.id)
+  const limitsOf = (d: Drive) => detailOf(d)?.data?.temperature_limits ?? null
+  const metricsOf = (d: Drive) => detailOf(d)?.data?.metrics ?? null
+  const mark = (d: Drive) => <DetailsMark detail={detailOf(d)} />
   const now = new Date()
   return (
     <>
@@ -93,22 +106,22 @@ function Drives({ drives, noticeOf }: { drives: Drive[]; noticeOf: Date | null }
         <Section title="Drive" className="drives">
           <ul>
             {drives.map((d) => (
-              <DriveCard key={d.id} drive={d} limits={limitsOf(d)} now={now} />
+              <DriveCard key={d.id} drive={d} limits={limitsOf(d)} now={now} mark={mark(d)} />
             ))}
           </ul>
         </Section>
       </div>
       <div className="panels">
-        <Panel title="Suhu" drives={drives} value={(d) => temperatureOf(d, limitsOf(d))} />
+        <Panel title="Suhu" drives={drives} mark={mark} value={(d) => temperatureOf(d, limitsOf(d))} />
         <StateView
           poll={details}
           loading="Memuat rincian drive."
           notice={noticeOf === null || (details.at !== null && details.at < noticeOf)}
         >
-          {(all) => (
+          {() => (
             <>
-              <Panel title="Data tertulis" drives={drives} value={(d) => ({ text: bytes(all.get(d.id)?.metrics?.bytes_written ?? null) })} />
-              <Panel title="Counter error" drives={drives} value={(d) => errorsOf(all.get(d.id)?.metrics ?? null)} />
+              <Panel title="Data tertulis" drives={drives} mark={mark} value={(d) => ({ text: bytes(metricsOf(d)?.bytes_written ?? null) })} />
+              <Panel title="Counter error" drives={drives} mark={mark} value={(d) => errorsOf(metricsOf(d))} />
             </>
           )}
         </StateView>
@@ -150,7 +163,9 @@ function Section({ title, className, children }: { title: string; className: str
 
 type Value = { text: string; note?: string; hot?: boolean }
 
-function Panel({ title, drives, value }: { title: string; drives: Drive[]; value(d: Drive): Value }) {
+type PanelProps = { title: string; drives: Drive[]; mark(d: Drive): ReactNode; value(d: Drive): Value }
+
+function Panel({ title, drives, mark, value }: PanelProps) {
   return (
     <Section title={title} className="panel">
       <dl>
@@ -161,6 +176,7 @@ function Panel({ title, drives, value }: { title: string; drives: Drive[]; value
               <dt>
                 {modelText(d.model)}
                 <ReadingMarks drive={d} />
+                {mark(d)}
               </dt>
               <dd>
                 <span className={hot ? "hot" : text === NA ? "na" : undefined}>{text}</span>

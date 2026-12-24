@@ -1,10 +1,17 @@
+import type { ReactNode } from "react"
 import type { Drive, TemperatureLimits } from "../api"
 import { ago, count, kindText, modelText, temperature } from "../format"
 import { driveHref } from "../route"
 import { ReadingMarks, StatusLabel } from "./Status"
 
-// limits are null as long as they are not known.
-export function DriveCard({ drive, limits, now }: { drive: Drive; limits: TemperatureLimits | null; now: Date }) {
+type Props = {
+  drive: Drive
+  limits: TemperatureLimits | null // null as long as they are not known
+  now: Date
+  mark: ReactNode // about the limits
+}
+
+export function DriveCard({ drive, limits, now, mark }: Props) {
   return (
     <li className="card">
       <div className="card-head">
@@ -16,6 +23,7 @@ export function DriveCard({ drive, limits, now }: { drive: Drive; limits: Temper
         </div>
         <StatusLabel status={drive.status} />
         <ReadingMarks drive={drive} />
+        {mark}
       </div>
       <dl className="card-values">
         <div>

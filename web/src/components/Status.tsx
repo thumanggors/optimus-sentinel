@@ -50,3 +50,9 @@ export function ReadingMarks({ drive }: { drive: Drive }) {
     </>
   )
 }
+
+// DetailsMark says that the details of a drive could not be read just now.
+export function DetailsMark({ detail }: { detail: { data: unknown; failed: boolean } | undefined }) {
+  if (!detail?.failed) return null
+  return <span className="tag">{detail.data === null ? "Rincian tidak bisa dibaca" : "Rincian tidak bisa diperbarui"}</span>
+}
