@@ -18,7 +18,7 @@ type Confidence string // "high", "medium", "low"
 
 // Reason is one rule that fired. A rule either deducts Penalty points or limits
 // the score to Cap. Value is the raw count or percentage behind it, when the rule
-// has one.
+// has one; for spare_below_threshold it is the spare consumed.
 type Reason struct {
 	RuleID, Message string
 	Penalty         int
@@ -108,18 +108,22 @@ func latestReasons(m model.Metrics) []Reason {
 	if m.PrefailBelowThreshold != nil && *m.PrefailBelowThreshold {
 		capAt("ata_prefail", 20, 0, "Atribut prefail ATA berada di bawah ambang vendor")
 	}
+	// The spare cap's value is the spare consumed, so that a worse drive has a
+	// larger one. 0 means the spare percentage is unknown.
+	var consumed uint64
+	if spare != nil {
+		consumed = uint64(100 - *spare)
+	}
 	switch {
 	case hasMargin && *spare < *threshold:
-		capAt("spare_below_threshold", 25, uint64(*spare),
+		capAt("spare_below_threshold", 25, consumed,
 			fmt.Sprintf("Cadangan NVMe %d%% di bawah ambang %d%%", *spare, *threshold))
 	case warning&0x01 != 0:
-		var value uint64
 		msg := fmt.Sprintf("Peringatan kritis NVMe 0x%02X: cadangan di bawah ambang", warning)
 		if spare != nil {
-			value = uint64(*spare)
 			msg += fmt.Sprintf(", tersisa %d%%", *spare)
 		}
-		capAt("spare_below_threshold", 25, value, msg)
+		capAt("spare_below_threshold", 25, consumed, msg)
 	}
 	if warning&0x10 != 0 {
 		capAt("nvme_backup_failed", 40, 0,

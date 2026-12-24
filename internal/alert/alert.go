@@ -159,14 +159,8 @@ func conditions(in EvalInput) []condition {
 			continue
 		}
 		value := r.Value
-		switch r.RuleID {
-		case "temp_warning", "temp_critical":
+		if r.RuleID == "temp_warning" || r.RuleID == "temp_critical" {
 			value = 0 // a gauge: every warmer degree would renotify
-		case "spare_below_threshold":
-			// Count the spare used up, so a drop is what grows. 0 is unknown.
-			if value > 0 && value <= 100 {
-				value = 100 - value
-			}
 		}
 		add(r.RuleID, severity, value, r.Message)
 	}

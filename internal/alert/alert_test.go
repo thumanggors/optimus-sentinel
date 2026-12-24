@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
 )
 
@@ -290,20 +291,21 @@ func TestCriticalReminderSurvivesSilenceAfterOneGoodSample(t *testing.T) {
 }
 
 func TestSpareDropRenotifiesAndRecoveryDoesNot(t *testing.T) {
-	spare := func(left uint64) scoring.Reason {
-		limit := 25
-		return scoring.Reason{RuleID: "spare_below_threshold", Cap: &limit, Value: left}
+	// Goes through scoring, which decides what the Value of the reason means.
+	spare := func(at time.Time, left int) EvalInput {
+		return EvalInput{DeviceID: "d", Now: at, Assessment: scoring.Assess(scoring.Input{
+			Device: model.Device{Protocol: "NVMe", Kind: "SSD"},
+			History: []model.Snapshot{{TakenAt: at, Status: "ok", Metrics: model.Metrics{
+				AvailableSparePct: model.Ptr(left), SpareThreshold: model.Ptr(10)}}},
+			Now: at,
+		})}
 	}
-	a, _ := Evaluate(nil, in(t0, spare(8)))
-	a, n := Evaluate(a, in(t0.Add(time.Hour), spare(5)))
-	eq(t, len(n), 1)
-	eq(t, a[0].Value, uint64(95))
-	_, n = Evaluate(a, in(t0.Add(2*time.Hour), spare(9)))
+	a, _ := Evaluate(nil, spare(t0, 5))
+	eq(t, byRule(a, "spare_below_threshold").Value, uint64(95))
+	a, n := Evaluate(a, spare(t0.Add(time.Hour), 0))
+	eq(t, byRule(n, "spare_below_threshold").Value, uint64(100))
+	_, n = Evaluate(a, spare(t0.Add(2*time.Hour), 9))
 	eq(t, len(n), 0)
-
-	// Zero means the spare percentage is unknown.
-	a, _ = Evaluate(nil, in(t0, spare(0)))
-	eq(t, a[0].Value, uint64(0))
 }
 
 func TestTemperatureDoesNotRenotifyPerDegree(t *testing.T) {

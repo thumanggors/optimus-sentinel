@@ -178,14 +178,36 @@ func TestReasonDetails(t *testing.T) {
 			t.Errorf("%s: bad message %q", r.RuleID, r.Message)
 		}
 	}
-	for i, value := range map[int]uint64{2: 9, 4: 99, 5: 9, 6: 12} {
+	for i, value := range map[int]uint64{4: 99, 5: 9, 6: 12} {
 		r := got.Reasons[i]
 		eq(t, r.Value, value)
 		if !strings.Contains(r.Message, strconv.FormatUint(value, 10)) {
 			t.Errorf("%s: message %q lacks %d", r.RuleID, r.Message, value)
 		}
 	}
+	// The spare cap carries the spare used up, its message what remains.
+	eq(t, got.Reasons[2].Value, uint64(91))
+	if msg := got.Reasons[2].Message; !strings.Contains(msg, "9%") {
+		t.Errorf("message %q lacks the remaining spare", msg)
+	}
 	eq(t, got.RulesetVersion, RulesetVersion)
+}
+
+func TestSpareValueIsConsumed(t *testing.T) {
+	for _, c := range []struct {
+		spare *int
+		want  uint64
+	}{{model.Ptr(5), 95}, {model.Ptr(0), 100}, {nil, 0}} {
+		m := healthy()
+		m.CriticalWarning = model.Ptr(uint8(0x01))
+		m.AvailableSparePct = c.spare
+		got := Assess(nvme(m))
+		i := slices.IndexFunc(got.Reasons, func(r Reason) bool { return r.RuleID == "spare_below_threshold" })
+		if i < 0 {
+			t.Fatalf("rules = %v", ruleIDs(got))
+		}
+		eq(t, got.Reasons[i].Value, c.want)
+	}
 }
 
 func TestNoKeyMetricsMeansUnknown(t *testing.T) {
