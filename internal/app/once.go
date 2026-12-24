@@ -414,10 +414,10 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 			return report, nil
 		}
 		// Nothing new is known, but a failing drive must not fall silent by sleeping.
-		active, err := a.Store.ActiveAlerts(id)
-		fail(err)
-		due := alert.Remind(active, now)
-		queue, err := a.saveAlerts(report.Device, due, due, now)
+		queue, err := a.updateAlerts(report.Device, now, func(active []alert.Alert, _ bool) (changed, notify []alert.Alert) {
+			due := alert.Remind(active, now)
+			return due, due
+		})
 		fail(err)
 		return report, queue
 	}
@@ -425,21 +425,32 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 		fail(a.Store.SaveAssessment(id, now, report.Assessment))
 	}
 
-	var active []alert.Alert
-	if id != "" {
-		var err error
-		if active, err = a.Store.ActiveAlerts(id); err != nil {
-			fail(err)
-			active, partial = nil, true
-		}
-	}
-	changed, notify := alert.Evaluate(active, alert.EvalInput{
-		DeviceID: id, Assessment: report.Assessment, FailedReads: failedReads(history),
-		NewDevice: isNew, FirmwareChanged: firmwareChanged, Partial: partial, Now: now,
+	queue, err := a.updateAlerts(report.Device, now, func(active []alert.Alert, unread bool) (changed, notify []alert.Alert) {
+		return alert.Evaluate(active, alert.EvalInput{
+			DeviceID: id, Assessment: report.Assessment, FailedReads: failedReads(history),
+			NewDevice: isNew, FirmwareChanged: firmwareChanged, Partial: partial || unread, Now: now,
+		})
 	})
-	queue, err := a.saveAlerts(report.Device, changed, notify, now)
 	fail(err)
 	return report, queue
+}
+
+// updateAlerts saves what next makes of the active alerts of a drive, and returns
+// the alerts that are left to send. unread means that they could not be read.
+// Nobody can acknowledge an alert in between: the save would undo it.
+func (a *App) updateAlerts(d model.Device, now time.Time,
+	next func(active []alert.Alert, unread bool) (changed, notify []alert.Alert)) ([]outgoing, error) {
+	var active []alert.Alert
+	var readErr error
+	if d.ID != "" {
+		defer a.Store.LockAlerts()()
+		if active, readErr = a.Store.ActiveAlerts(d.ID); readErr != nil {
+			active = nil
+		}
+	}
+	changed, notify := next(active, readErr != nil)
+	queue, err := a.saveAlerts(d, changed, notify, now)
+	return queue, errors.Join(readErr, err)
 }
 
 // saveAlerts stores the changed alerts of a drive, and queues those in notify if

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,7 +29,10 @@ import (
 	"optimus-sentinel/internal/scoring"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db       *sql.DB
+	alertsMu sync.Mutex // see LockAlerts
+}
 
 var now = time.Now
 
@@ -64,7 +68,7 @@ func openWithMigrations(path string, fsys fs.FS) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &Store{db}, nil
+	return &Store{db: db}, nil
 }
 
 // enableWAL switches to write-ahead logging. SQLite answers with the mode in
@@ -326,7 +330,7 @@ func (s *Store) History(deviceID string, since time.Time) ([]model.Snapshot, err
 	if !since.IsZero() {
 		from = formatTime(since)
 	}
-	rows, err := s.db.Query(`SELECT device_id, taken_at, status, firmware, `+metricColumns+`
+	rows, err := s.db.Query(`SELECT `+snapshotColumns+`
 		FROM snapshots WHERE device_id = ? AND taken_at >= ? ORDER BY id`, deviceID, from)
 	if err != nil {
 		return nil, err
@@ -335,29 +339,38 @@ func (s *Store) History(deviceID string, since time.Time) ([]model.Snapshot, err
 
 	var out []model.Snapshot
 	for rows.Next() {
-		var sn model.Snapshot
-		var at string
-		var hours, cycles, written, read, media, errlog, unsafe, realloc, reported, pending, offline, crc uint64Value
-		m := &sn.Metrics
-		if err := rows.Scan(&sn.DeviceID, &at, &sn.Status, &sn.Firmware,
-			&m.TemperatureC, &m.TempWarnC, &m.TempCritC, &m.PercentageUsed, &m.AvailableSparePct,
-			&m.SpareThreshold, &hours, &cycles, &written, &read, &media, &errlog, &unsafe, &realloc,
-			&reported, &pending, &offline, &crc,
-			&m.CriticalWarning, &m.SmartPassed, &m.PrefailBelowThreshold,
-			(*idList)(&m.PrefailIDs), (*idList)(&m.PrefailFailingIDs)); err != nil {
-			return nil, err
-		}
-		m.PowerOnHours, m.PowerCycles = hours.ptr(), cycles.ptr()
-		m.BytesWritten, m.BytesRead = written.ptr(), read.ptr()
-		m.MediaErrors, m.ErrorLogEntries, m.UnsafeShutdowns = media.ptr(), errlog.ptr(), unsafe.ptr()
-		m.ReallocatedSectors, m.ReportedUncorrect = realloc.ptr(), reported.ptr()
-		m.PendingSectors, m.OfflineUncorrectable, m.CRCErrors = pending.ptr(), offline.ptr(), crc.ptr()
-		if sn.TakenAt, err = parseTime(at); err != nil {
+		sn, err := scanSnapshot(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, sn)
 	}
 	return out, rows.Err()
+}
+
+const snapshotColumns = `device_id, taken_at, status, firmware, ` + metricColumns
+
+func scanSnapshot(scan func(...any) error) (model.Snapshot, error) {
+	var sn model.Snapshot
+	var at string
+	var hours, cycles, written, read, media, errlog, unsafe, realloc, reported, pending, offline, crc uint64Value
+	m := &sn.Metrics
+	if err := scan(&sn.DeviceID, &at, &sn.Status, &sn.Firmware,
+		&m.TemperatureC, &m.TempWarnC, &m.TempCritC, &m.PercentageUsed, &m.AvailableSparePct,
+		&m.SpareThreshold, &hours, &cycles, &written, &read, &media, &errlog, &unsafe, &realloc,
+		&reported, &pending, &offline, &crc,
+		&m.CriticalWarning, &m.SmartPassed, &m.PrefailBelowThreshold,
+		(*idList)(&m.PrefailIDs), (*idList)(&m.PrefailFailingIDs)); err != nil {
+		return model.Snapshot{}, err
+	}
+	m.PowerOnHours, m.PowerCycles = hours.ptr(), cycles.ptr()
+	m.BytesWritten, m.BytesRead = written.ptr(), read.ptr()
+	m.MediaErrors, m.ErrorLogEntries, m.UnsafeShutdowns = media.ptr(), errlog.ptr(), unsafe.ptr()
+	m.ReallocatedSectors, m.ReportedUncorrect = realloc.ptr(), reported.ptr()
+	m.PendingSectors, m.OfflineUncorrectable, m.CRCErrors = pending.ptr(), offline.ptr(), crc.ptr()
+	var err error
+	sn.TakenAt, err = parseTime(at)
+	return sn, err
 }
 
 // SaveAssessment appends an assessment to the device's history.
@@ -383,9 +396,15 @@ func (s *Store) SaveAssessment(deviceID string, at time.Time, a scoring.Assessme
 
 // ActiveAlerts returns the alerts of a device that are not resolved.
 func (s *Store) ActiveAlerts(deviceID string) ([]alert.Alert, error) {
-	rows, err := s.db.Query(`SELECT id, device_id, rule_id, severity, state, message, value, ok_streak,
-			opened_at, resolved_at, last_notified_at
+	return s.alerts(`SELECT `+alertColumns+`
 		FROM alerts WHERE device_id = ? AND state != 'resolved' ORDER BY id`, deviceID)
+}
+
+const alertColumns = `id, device_id, rule_id, severity, state, message, value, ok_streak,
+	opened_at, resolved_at, last_notified_at`
+
+func (s *Store) alerts(query string, args ...any) ([]alert.Alert, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
