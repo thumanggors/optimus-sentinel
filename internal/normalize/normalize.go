@@ -27,6 +27,11 @@ type report struct {
 	ModelName    string `json:"model_name"`
 	SerialNumber string `json:"serial_number"`
 	Firmware     string `json:"firmware_version"`
+	WWN          struct {
+		NAA json.Number `json:"naa"`
+		OUI json.Number `json:"oui"`
+		ID  json.Number `json:"id"`
+	} `json:"wwn"`
 	UserCapacity struct {
 		Bytes json.Number `json:"bytes"`
 	} `json:"user_capacity"`
@@ -36,6 +41,13 @@ type report struct {
 	Temperature struct {
 		Current json.Number `json:"current"`
 	} `json:"temperature"`
+
+	RotationRate json.Number `json:"rotation_rate"`
+	PowerOnTime  struct {
+		Hours json.Number `json:"hours"`
+	} `json:"power_on_time"`
+	PowerCycleCount json.Number   `json:"power_cycle_count"`
+	ATAAttributes   ataAttributes `json:"ata_smart_attributes"`
 
 	NVMeThresholds nvmeThresholds `json:"nvme_composite_temperature_threshold"`
 	NVMeHealth     nvmeHealth     `json:"nvme_smart_health_information_log"`
@@ -54,6 +66,7 @@ func Parse(raw []byte) (Result, error) {
 			Model:         rep.ModelName,
 			Serial:        rep.SerialNumber,
 			Firmware:      rep.Firmware,
+			WWN:           wwn(rep.WWN.NAA, rep.WWN.OUI, rep.WWN.ID),
 			Protocol:      model.Protocol(rep.Device.Protocol),
 			Kind:          "unknown",
 			CapacityBytes: counter(rep.UserCapacity.Bytes),
@@ -66,8 +79,20 @@ func Parse(raw []byte) (Result, error) {
 	switch res.Device.Protocol {
 	case "NVMe":
 		parseNVMe(&rep, &res)
+	case "ATA":
+		parseATA(&rep, &res)
 	}
 	return res, nil
+}
+
+// wwn formats a World Wide Name the way smartctl prints it, or returns "" if a
+// part is missing.
+func wwn(naa, oui, id json.Number) string {
+	n, o, i := counter(naa), counter(oui), counter(id)
+	if n == nil || o == nil || i == nil {
+		return ""
+	}
+	return fmt.Sprintf("%x %06x %09x", *n, *o, *i)
 }
 
 func counter(n json.Number) *uint64 {

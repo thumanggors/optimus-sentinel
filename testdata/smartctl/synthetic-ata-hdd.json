@@ -1,0 +1,73 @@
+{
+  "device": {
+    "name": "/dev/sda",
+    "type": "sat",
+    "protocol": "ATA"
+  },
+  "model_name": "SYNTHETIC HDD",
+  "serial_number": "SYN0003",
+  "firmware_version": "SYNFW2",
+  "wwn": {
+    "naa": 5,
+    "oui": 3152,
+    "id": 1193046
+  },
+  "user_capacity": {
+    "bytes": 2000398934016
+  },
+  "rotation_rate": 7200,
+  "smart_status": {
+    "passed": true
+  },
+  "temperature": {
+    "current": 34
+  },
+  "power_on_time": {
+    "hours": 12000
+  },
+  "power_cycle_count": 450,
+  "ata_smart_attributes": {
+    "table": [
+      {
+        "id": 5,
+        "name": "Reallocated_Sector_Ct",
+        "value": 100,
+        "worst": 100,
+        "thresh": 10,
+        "when_failed": "",
+        "flags": { "prefailure": true },
+        "raw": { "value": 0, "string": "0" }
+      },
+      {
+        "id": 197,
+        "name": "Current_Pending_Sector",
+        "value": 100,
+        "worst": 99,
+        "thresh": 0,
+        "when_failed": "",
+        "flags": { "prefailure": false },
+        "raw": { "value": 8, "string": "8" }
+      },
+      {
+        "id": 198,
+        "name": "Offline_Uncorrectable",
+        "value": 100,
+        "worst": 100,
+        "thresh": 0,
+        "when_failed": "",
+        "flags": { "prefailure": false },
+        "raw": { "value": 0, "string": "0" }
+      },
+      {
+        "id": 241,
+        "name": "Total_LBAs_Written",
+        "value": 100,
+        "worst": 253,
+        "thresh": 0,
+        "when_failed": "",
+        "flags": { "prefailure": false },
+        "raw": { "value": 12345, "string": "12345" }
+      }
+    ]
+  }
+}
