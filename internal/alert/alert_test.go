@@ -50,9 +50,17 @@ func rules(as []Alert) string {
 	return strings.Join(out, " ")
 }
 
+// in is a fresh sample in which only the given reasons are not clear.
 func in(at time.Time, rs ...scoring.Reason) EvalInput {
 	score := 70
-	return EvalInput{DeviceID: "d", Now: at, Assessment: scoring.Assessment{Score: &score, Reasons: rs}}
+	clear := map[string]bool{}
+	for _, rule := range []string{"score_low", "score_critical", "smart_failed", "pending", "temp_warning", "temp_critical"} {
+		clear[rule] = true
+	}
+	for _, r := range rs {
+		clear[r.RuleID] = false
+	}
+	return EvalInput{DeviceID: "d", Now: at, Assessment: scoring.Assessment{Score: &score, Reasons: rs, Clear: clear}}
 }
 
 func pending(v uint64) scoring.Reason {
@@ -67,6 +75,7 @@ func smartFailed() scoring.Reason {
 func withScore(at time.Time, score int) EvalInput {
 	x := in(at)
 	x.Assessment.Score = &score
+	x.Assessment.Clear["score_low"], x.Assessment.Clear["score_critical"] = score >= 65, score >= 40
 	return x
 }
 
@@ -105,7 +114,7 @@ func TestSeverityByRule(t *testing.T) {
 		"temp_critical": Critical, "temp_warning": Warning, "offline_uncorrectable": Warning,
 		"media_errors_rising": Warning, "realloc_rising": Warning, "pending_rising": Warning,
 		"reported_uncorrect_rising": Warning, "crc_rising": Warning,
-		"wear_used": 0, "spare_low": 0, "media_errors": 0, "realloc": 0, "reported_uncorrect": 0,
+		"wear_used": 0, "spare_low": Warning, "media_errors": 0, "realloc": 0, "reported_uncorrect": 0,
 	} {
 		a, _ := Evaluate(nil, in(t0, scoring.Reason{RuleID: rule, Penalty: 10, Value: 1}))
 		if got := byRule(a, rule).Severity; got != want {
@@ -155,9 +164,9 @@ func TestReturningConditionResetsStreak(t *testing.T) {
 
 func TestUntrustedSamplesDoNotCount(t *testing.T) {
 	for name, spoil := range map[string]func(*EvalInput){
-		"nil score":   func(x *EvalInput) { x.Assessment.Score = nil },
-		"stale":       func(x *EvalInput) { x.Assessment.Stale = true },
-		"failed read": func(x *EvalInput) { x.FailedReads = 1 },
+		"failed read":     func(x *EvalInput) { x.Assessment.Clear, x.FailedReads = nil, 1 },
+		"metric missing":  func(x *EvalInput) { delete(x.Assessment.Clear, "pending") },
+		"partial history": func(x *EvalInput) { x.Partial = true },
 	} {
 		a, _ := Evaluate(nil, in(t0, pending(8)))
 		a, _ = Evaluate(a, in(t0))
@@ -176,7 +185,7 @@ func TestUnreadableDoesNotResolve(t *testing.T) {
 	a, _ := Evaluate(nil, in(t0, pending(8)))
 	for i := 0; i < 5; i++ {
 		x := in(t0)
-		x.Assessment.Stale, x.FailedReads = true, 3
+		x.Assessment.Stale, x.Assessment.Clear, x.FailedReads = true, nil, 3
 		changed, _ := Evaluate(a, x)
 		a = merge(a, changed)
 	}
@@ -283,7 +292,7 @@ func TestCriticalReminderSurvivesSilenceAfterOneGoodSample(t *testing.T) {
 	a, _ = Evaluate(a, in(t0.Add(time.Hour)))
 	eq(t, a[0].OKStreak, 1)
 	x := in(t0.Add(25 * time.Hour))
-	x.Assessment.Score, x.Assessment.Stale, x.FailedReads = nil, true, 1
+	x.Assessment.Score, x.Assessment.Stale, x.Assessment.Clear, x.FailedReads = nil, true, nil, 1
 	a, n := Evaluate(a, x)
 	eq(t, len(n), 1)
 	eq(t, n[0].RuleID, "smart_failed")
@@ -334,6 +343,46 @@ func TestMilderRuleHeldWhileCriticalPresent(t *testing.T) {
 		}
 		if got := byRule(a, c.rule); got.State != "open" || got.OKStreak != 0 {
 			t.Errorf("%s: state %s, streak %d", name, got.State, got.OKStreak)
+		}
+	}
+}
+
+func TestConditionNotYetFiringResetsStreak(t *testing.T) {
+	a, _ := Evaluate(nil, in(t0, scoring.Reason{RuleID: "temp_warning"}))
+	a, _ = Evaluate(a, in(t0))
+	x := in(t0) // hot again, but not for long enough to fire
+	x.Assessment.Clear["temp_warning"] = false
+	a, _ = Evaluate(a, x)
+	eq(t, a[0].OKStreak, 0)
+	eq(t, a[0].State, State("open"))
+}
+
+func TestPartialRaisesOnlyCritical(t *testing.T) {
+	x := in(t0, smartFailed(), pending(8))
+	x.NewDevice, x.Partial = true, true
+	a, n := Evaluate(nil, x)
+	eq(t, rules(a), "smart_failed")
+	eq(t, rules(n), "smart_failed")
+}
+
+func TestSpareLowIsHiddenBelowThreshold(t *testing.T) {
+	limit := 25
+	low, below := scoring.Reason{RuleID: "spare_low"}, scoring.Reason{RuleID: "spare_below_threshold", Cap: &limit}
+	a, _ := Evaluate(nil, in(t0, below, low))
+	eq(t, rules(a), "spare_below_threshold")
+	a, _ = Evaluate(nil, in(t0, low))
+	for range 5 {
+		changed, _ := Evaluate(a, in(t0, below, low))
+		a = merge(a, changed)
+	}
+	eq(t, byRule(a, "spare_low").State, State("open"))
+}
+
+func TestWornOutThreshold(t *testing.T) {
+	for used, want := range map[uint64]int{99: 0, 100: 1, 255: 1} {
+		a, _ := Evaluate(nil, in(t0, scoring.Reason{RuleID: "wear_used", Penalty: 25, Value: used}))
+		if len(a) != want {
+			t.Errorf("%d%%: %d alerts, want %d", used, len(a), want)
 		}
 	}
 }

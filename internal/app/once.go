@@ -37,9 +37,12 @@ type Notifier interface {
 
 type App struct {
 	Collector collector.Collector
-	Store     *store.Store
+	Store     *store.Store     // nil = no database: assess only, send only critical alerts
 	Notifier  Notifier         // nil = alerts are only stored
 	Now       func() time.Time // nil = time.Now
+	// OnRepeat, if set, receives each scanned name that was already read in this
+	// run. smartctl gets only the name, so it would read the same drive again.
+	OnRepeat func(name string)
 	// OnReports, if set, receives the reports before alerts are delivered,
 	// because delivery can block for a long time.
 	OnReports func([]DeviceReport)
@@ -63,7 +66,7 @@ type reading struct {
 	raw    []byte
 
 	key    string       // status "ok" only
-	stored model.Device // other statuses; no ID = unknown drive
+	stored model.Device // as last stored; no ID = unknown drive
 }
 
 type outgoing struct {
@@ -73,8 +76,9 @@ type outgoing struct {
 
 // RunOnce reads every drive once, stores and assesses the readings, and then
 // delivers the alerts. A failure of one drive is in its report. The returned
-// error covers the run itself and failed deliveries; in the latter case the
-// reports are returned with it.
+// error covers the run itself and failed deliveries. Only when the drives could
+// not be read are there no reports with it: a failing database must not hide a
+// failing drive.
 func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 	refs, err := a.Collector.Scan(ctx)
 	if err != nil {
@@ -84,14 +88,7 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	devices, err := a.Store.Devices()
-	if err != nil {
-		return nil, fmt.Errorf("daftar drive tidak bisa dibaca dari database: %w", err)
-	}
-	seen, err := a.identify(readings, devices)
-	if err != nil {
-		return nil, fmt.Errorf("identitas drive tidak bisa dibaca dari database: %w", err)
-	}
+	devices, seen, storeErr := a.match(readings)
 
 	now := a.now()
 	var reports []DeviceReport
@@ -105,12 +102,12 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 		if seen[d.ID] {
 			continue
 		}
-		recent, err := a.readWithin(d.ID, now.Add(-absentWindow))
+		due, err := a.absentDue(d.ID, now)
 		if err != nil {
 			reports = append(reports, DeviceReport{Device: d.Device, Status: "failed", Err: err})
 			continue
 		}
-		if recent {
+		if due {
 			report, send := a.process(&reading{path: d.Path, status: "failed", err: errAbsent, stored: d.Device}, now)
 			reports = append(reports, report)
 			queue = append(queue, send...)
@@ -120,7 +117,25 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 	if a.OnReports != nil {
 		a.OnReports(reports)
 	}
-	return reports, a.deliver(ctx, queue)
+	return reports, errors.Join(storeErr, a.deliver(ctx, queue))
+}
+
+// match finds the stored devices that the readings belong to. If the database
+// fails, every reading is of an unknown drive and no stored device is returned.
+func (a *App) match(readings []*reading) (devices []store.StoredDevice, seen map[string]bool, err error) {
+	if a.Store != nil {
+		if devices, err = a.Store.Devices(); err == nil {
+			seen, err = a.identify(readings, devices)
+		}
+		if err == nil {
+			return devices, seen, nil
+		}
+		err = fmt.Errorf("daftar drive tidak bisa dibaca dari database: %w", err)
+	}
+	for _, r := range readings {
+		r.key, r.stored = "", model.Device{Path: r.path}
+	}
+	return nil, nil, err
 }
 
 func (a *App) now() time.Time {
@@ -137,6 +152,9 @@ func (a *App) readAll(ctx context.Context, refs []collector.DeviceRef) ([]*readi
 	done := map[string]bool{}
 	for _, ref := range refs {
 		if done[ref.Name] {
+			if a.OnRepeat != nil {
+				a.OnRepeat(ref.Name)
+			}
 			continue
 		}
 		done[ref.Name] = true
@@ -251,6 +269,9 @@ func (a *App) identify(readings []*reading, devices []store.StoredDevice) (seen 
 		}
 		p.WeakIdentity = weak[i]
 		for _, d := range devices {
+			if d.Key == r.key {
+				r.stored = d.Device
+			}
 			// A serial that another stored drive also has is not unique.
 			if p.Serial != "" && d.Key != r.key && sameSerial(*p, d.Device) {
 				p.WeakIdentity = true
@@ -305,15 +326,33 @@ func otherWWN(a, b model.Device) bool {
 	return a.WWN != "" && b.WWN != "" && a.WWN != b.WWN
 }
 
-func (a *App) readWithin(id string, since time.Time) (bool, error) {
-	h, err := a.Store.History(id, since)
+// absentDue reports whether a drive that the scan did not find is still
+// processed: until it has been reported as unreadable, and after that for
+// absentWindow since it was last seen.
+func (a *App) absentDue(id string, now time.Time) (bool, error) {
+	active, err := a.Store.ActiveAlerts(id)
 	if err != nil {
 		return false, err
 	}
-	for _, s := range h {
-		if s.Status == "ok" {
-			return true, nil
+	if !slices.ContainsFunc(active, func(x alert.Alert) bool { return x.RuleID == alert.UnreadableRule }) {
+		return true, nil
+	}
+	history, err := a.Store.History(id, time.Time{})
+	if err != nil {
+		return false, err
+	}
+	for i, s := range slices.Backward(history) {
+		if s.Status == "failed" {
+			continue
 		}
+		// With a clock that was ahead, the samples after it tell the time better.
+		at := s.TakenAt
+		for _, later := range history[i+1:] {
+			if at.After(now) {
+				at = later.TakenAt
+			}
+		}
+		return !at.Before(now.Add(-absentWindow)), nil
 	}
 	return false, nil
 }
@@ -327,67 +366,62 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 			report.Err = errors.Join(report.Err, err)
 		}
 	}
-	unknown := scoring.Assess(scoring.Input{Now: now})
 
 	isNew := false
 	if r.status == "ok" {
-		id, created, err := a.Store.UpsertDevice(r.key, r.parsed.Device)
-		if err != nil {
-			report.Device, report.Assessment = r.parsed.Device, unknown
-			fail(err)
-			return report, nil
-		}
-		isNew = created
-		// Read back for the values that only the store has, such as the rating.
-		stored, ok, err := a.Store.FindByPath(r.path)
-		if err != nil || !ok || stored.ID != id {
-			fail(err)
-			stored = r.parsed.Device
-			stored.ID = id
-		}
-		report.Device = stored
+		var err error
+		report.Device, isNew, err = a.saveDevice(r)
+		fail(err)
 	}
-	if report.Device.ID == "" {
-		report.Assessment = unknown
-		return report, nil
-	}
+	id := report.Device.ID
 	// A sleeping drive that is known is not an error.
-	if r.status == "standby" {
+	if r.status == "standby" && id != "" {
 		report.Err = nil
 	}
 
-	id := report.Device.ID
-	history, historyErr := a.Store.History(id, time.Time{})
+	// Without all of the history, the current reading is judged alone.
+	var history []model.Snapshot
+	partial := id == ""
+	if id != "" {
+		var err error
+		if history, err = a.Store.History(id, time.Time{}); err != nil {
+			fail(err)
+			history, partial = nil, true
+		}
+	}
 	snapshot := model.Snapshot{DeviceID: id, Firmware: r.parsed.Device.Firmware, TakenAt: now.UTC(),
 		Status: r.status, Metrics: r.parsed.Metrics}
 	firmwareChanged := r.status == "ok" && firmwareDiffers(history, snapshot.Firmware)
-	fail(a.Store.SaveSnapshot(snapshot, r.parsed.Attributes, r.raw))
-	if historyErr != nil {
-		// Judging by part of the history could resolve an alert that still holds.
-		fail(historyErr)
-		report.Assessment = unknown
-		return report, nil
-	}
 	history = append(history, snapshot)
+	if id != "" {
+		fail(a.Store.SaveSnapshot(snapshot, r.parsed.Attributes, r.raw))
+	}
 
 	report.Assessment = scoring.Assess(scoring.Input{Device: report.Device, History: history, Now: now})
 	if r.status == "standby" {
 		return report, nil
 	}
-	fail(a.Store.SaveAssessment(id, now, report.Assessment))
+	if !partial {
+		fail(a.Store.SaveAssessment(id, now, report.Assessment))
+	}
 
-	active, err := a.Store.ActiveAlerts(id)
-	if err != nil {
-		// Without them every alert would look new.
-		fail(err)
-		return report, nil
+	var active []alert.Alert
+	if id != "" {
+		var err error
+		if active, err = a.Store.ActiveAlerts(id); err != nil {
+			fail(err)
+			active, partial = nil, true
+		}
 	}
 	changed, notify := alert.Evaluate(active, alert.EvalInput{
 		DeviceID: id, Assessment: report.Assessment, FailedReads: failedReads(history),
-		NewDevice: isNew, FirmwareChanged: firmwareChanged, Now: now,
+		NewDevice: isNew, FirmwareChanged: firmwareChanged, Partial: partial, Now: now,
 	})
 	savedID := map[string]int64{} // by rule
 	for i := range changed {
+		if id == "" {
+			break
+		}
 		if err := a.Store.SaveAlert(&changed[i]); err != nil {
 			fail(err)
 			continue
@@ -396,28 +430,73 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 	}
 	var queue []outgoing
 	for _, n := range notify {
-		// An alert that was not saved has no ID to record a delivery under. A
-		// condition that persists is raised again in the next run; the one-time
-		// events device_new and firmware_changed are lost, and only the storage
-		// error in the report tells of it.
-		if saved, ok := savedID[n.RuleID]; ok {
+		saved, ok := savedID[n.RuleID]
+		if ok {
 			n.ID = saved
+		}
+		// An unsaved alert is raised again in the next run, so only a critical one
+		// is worth sending each time. The one-time events device_new and
+		// firmware_changed are lost, and only the error in the report tells of it.
+		if ok || n.Severity == alert.Critical {
 			queue = append(queue, outgoing{n, report.Device})
 		}
 	}
 	return report, queue
 }
 
+// saveDevice stores the drive of a successful reading and returns it as stored.
+// If that fails, it returns the drive as read, with the ID and rating of the
+// stored device it belongs to, if any, so that its history can still be used.
+func (a *App) saveDevice(r *reading) (d model.Device, isNew bool, err error) {
+	d = r.parsed.Device
+	d.ID, d.RatingTBWBytes = r.stored.ID, r.stored.RatingTBWBytes
+	if d.Kind == "unknown" && r.stored.ID != "" {
+		d.Kind = r.stored.Kind
+	}
+	if d.Protocol == "" {
+		d.Protocol = r.stored.Protocol
+	}
+	if r.key == "" {
+		return d, false, nil // no database
+	}
+	id, isNew, err := a.Store.UpsertDevice(r.key, r.parsed.Device)
+	if err != nil {
+		return d, false, err
+	}
+	d.ID = id
+	stored, ok, err := a.Store.FindByPath(r.path)
+	if err != nil || !ok || stored.ID != id {
+		return d, isNew, err
+	}
+	return stored, isNew, nil
+}
+
 // failedReads counts the latest consecutive failures. Standby says nothing
-// about whether the drive can be read, so it is skipped.
+// about whether the drive can be read, so it is skipped. A successful read
+// without any key metric is a failure if the drive has reported some before.
 func failedReads(history []model.Snapshot) int {
-	n := 0
-	for i := len(history) - 1; i >= 0 && history[i].Status != "ok"; i-- {
-		if history[i].Status == "failed" {
-			n++
+	failed, empty := 0, 0
+	for _, s := range slices.Backward(history) {
+		switch {
+		case s.Status == "failed":
+			failed++
+		case s.Status == "ok" && scoring.ReportsKeyMetrics(s.Metrics):
+			return failed + empty
+		case s.Status == "ok":
+			empty++
 		}
 	}
-	return n
+	// It never had key metrics, so every successful read is a full one.
+	failed = 0
+	for _, s := range slices.Backward(history) {
+		if s.Status == "ok" {
+			break
+		}
+		if s.Status == "failed" {
+			failed++
+		}
+	}
+	return failed
 }
 
 // firmwareDiffers compares firmware with the last successful snapshot. An
@@ -443,6 +522,9 @@ func (a *App) deliver(ctx context.Context, queue []outgoing) error {
 		attempts, err := a.Notifier.Send(ctx, o.alert, o.device)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("alert %s untuk %s tidak terkirim: %w", o.alert.RuleID, o.device.Path, err))
+		}
+		if o.alert.ID == 0 {
+			continue // not in the database
 		}
 		if err := a.Store.RecordDelivery(o.alert.ID, channel, err == nil, attempts, a.now()); err != nil {
 			errs = append(errs, err)
