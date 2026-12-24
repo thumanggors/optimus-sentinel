@@ -138,29 +138,62 @@ func (s *Store) UpsertDevice(key string, d model.Device) (id string, isNew bool,
 	return id, isNew, nil
 }
 
+// StoredDevice is a device with the identity key its history is stored under.
+type StoredDevice struct {
+	Key string
+	model.Device
+}
+
+const deviceColumns = `identity_key, id, model, serial, firmware, wwn, path, protocol, kind,
+	capacity_bytes, rating_tbw, weak_identity`
+
+func scanDevice(scan func(...any) error) (StoredDevice, error) {
+	var d StoredDevice
+	var capacity, rating uint64Value
+	if err := scan(&d.Key, &d.ID, &d.Model, &d.Serial, &d.Firmware, &d.WWN, &d.Path, &d.Protocol, &d.Kind,
+		&capacity, &rating, &d.WeakIdentity); err != nil {
+		return StoredDevice{}, err
+	}
+	if d.Kind == "" {
+		d.Kind = "unknown"
+	}
+	d.CapacityBytes, d.RatingTBWBytes = capacity.ptr(), rating.ptr()
+	return d, nil
+}
+
 // FindByPath returns the most recently seen device at path.
 func (s *Store) FindByPath(path string) (model.Device, bool, error) {
-	var d model.Device
-	var capacity, rating uint64Value
 	if path == "" {
-		return d, false, nil
+		return model.Device{}, false, nil
 	}
-	err := s.db.QueryRow(`SELECT id, model, serial, firmware, wwn, path, protocol, kind,
-			capacity_bytes, rating_tbw, weak_identity
-		FROM devices WHERE path = ? ORDER BY seen_seq DESC LIMIT 1`, path).
-		Scan(&d.ID, &d.Model, &d.Serial, &d.Firmware, &d.WWN, &d.Path, &d.Protocol, &d.Kind,
-			&capacity, &rating, &d.WeakIdentity)
+	d, err := scanDevice(s.db.QueryRow(`SELECT `+deviceColumns+`
+		FROM devices WHERE path = ? ORDER BY seen_seq DESC LIMIT 1`, path).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Device{}, false, nil
 	}
 	if err != nil {
 		return model.Device{}, false, err
 	}
-	if d.Kind == "" {
-		d.Kind = "unknown"
+	return d.Device, true, nil
+}
+
+// Devices returns every stored device, most recently seen first.
+func (s *Store) Devices() ([]StoredDevice, error) {
+	rows, err := s.db.Query(`SELECT ` + deviceColumns + ` FROM devices ORDER BY seen_seq DESC`)
+	if err != nil {
+		return nil, err
 	}
-	d.CapacityBytes, d.RatingTBWBytes = capacity.ptr(), rating.ptr()
-	return d, true, nil
+	defer rows.Close()
+
+	var out []StoredDevice
+	for rows.Next() {
+		d, err := scanDevice(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 const metricColumns = `temperature_c, temp_warn_c, temp_crit_c, percentage_used, available_spare_pct,

@@ -707,3 +707,23 @@ func TestNotADatabase(t *testing.T) {
 		t.Fatal("junk file was modified")
 	}
 }
+
+func TestDevicesListsKeysMostRecentFirst(t *testing.T) {
+	s := newStore(t)
+	if got, err := s.Devices(); err != nil || len(got) != 0 {
+		t.Fatalf("empty store: %v, %v", got, err)
+	}
+	a := device(t, s, "a")
+	b, _, err := s.UpsertDevice("b", model.Device{Model: "M", Serial: "b", RatingTBWBytes: model.Ptr[uint64](7)})
+	must(t, err)
+	device(t, s, "a")
+
+	got, err := s.Devices()
+	must(t, err)
+	if len(got) != 2 || got[0].Key != "a" || got[0].ID != a || got[1].Key != "b" || got[1].ID != b {
+		t.Fatalf("got %+v", got)
+	}
+	if got[0].RatingTBWBytes != nil || got[1].RatingTBWBytes == nil || *got[1].RatingTBWBytes != 7 || got[1].Kind != "unknown" {
+		t.Fatalf("fields not read back: %+v", got)
+	}
+}
