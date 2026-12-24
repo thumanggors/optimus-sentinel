@@ -269,7 +269,7 @@ Yang diperkirakan adalah sisa keausan SSD, bukan waktu kegagalan.
 ## 9. Keamanan
 
 - API hanya bind `127.0.0.1` (port default 47800, bisa diubah).
-- Setiap permintaan butuh token. Header `Host` dan `Origin` divalidasi.
+- Setiap permintaan data butuh token atau kunci sesi di header `Authorization`. Tanpa itu hanya file statis dashboard dan dua endpoint pembuka sesi (`POST /api/session/hello` dan `POST /api/session`) yang menjawab. Header `Host` dan `Origin` divalidasi.
 - File token hanya terbaca Administrators dan pengguna pemasang (Windows), atau grup `sentinel` (Linux).
 - Folder program hanya bisa ditulis admin.
 - Tidak ada endpoint yang menjalankan perintah atau menerima path device.
@@ -286,7 +286,7 @@ Yang diperkirakan adalah sisa keausan SSD, bukan waktu kegagalan.
 
 Setiap layar punya keadaan kosong, memuat, dan error. Semua bisa dipakai dengan keyboard. Arah visual (`DESIGN.md` atau arahan pengguna) ditetapkan sebelum UI dibangun. Aturan antislop diterapkan selama pengerjaan (keputusan penulis, pengguna belum menjawab).
 
-Linux pada MVP membuka dashboard di browser lewat `sentinel open`, dan notifikasi dikirim oleh `sentinel notify` sebagai unit systemd pengguna. Di kedua OS, `sentinel` membaca file token lalu menukarnya dengan cookie sesi, sehingga token tidak perlu diketik dan tidak menetap di URL.
+Linux pada MVP membuka dashboard di browser lewat `sentinel open`, dan notifikasi dikirim oleh `sentinel notify` sebagai unit systemd pengguna. Di kedua OS, `sentinel` membaca file token dan memeriksa bahwa server memegang token yang sama, tanpa mengirim token itu. Lalu ia membuka dashboard dengan kode sekali pakai di fragment URL (`#code=`). Halaman menukar kode itu dengan kunci sesi, menghapusnya dari URL, menyimpan kuncinya di `sessionStorage`, dan mengirimnya lewat header `Authorization`. Cookie tidak dipakai, karena cookie ikut terkirim ke semua port di `127.0.0.1`. Tab baru perlu dibuka lagi lewat aplikasi atau `sentinel open`.
 
 ## 11. Struktur repo
 

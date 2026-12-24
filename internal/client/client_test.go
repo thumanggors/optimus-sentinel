@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"optimus-sentinel/internal/session"
 )
@@ -55,6 +56,7 @@ type fake struct {
 	token string
 	port  int
 	rec   *recorder
+	stop  func()
 
 	prove  func(client, server string) string // nil = a right proof
 	reject int                                // how many requests with a session get a 401
@@ -69,13 +71,23 @@ type fake struct {
 func start(t *testing.T) (*fake, *Client) {
 	t.Helper()
 	f := &fake{t: t, token: session.Random()}
-	s := httptest.NewUnstartedServer(f)
-	f.rec = &recorder{Listener: s.Listener}
-	s.Listener = f.rec
-	f.port = s.Listener.Addr().(*net.TCPAddr).Port
+	f.stop, f.rec = serve(t, 0, f)
+	f.port = f.rec.Addr().(*net.TCPAddr).Port
+	return f, New(f.port, tokenFile(t, f.token+"\r\n"))
+}
+
+// serve runs h on port, or on a free one if it is 0.
+func serve(t *testing.T, port int, h http.Handler) (stop func(), rec *recorder) {
+	t.Helper()
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = &recorder{Listener: ln}
+	s := &httptest.Server{Listener: rec, Config: &http.Server{Handler: h}}
 	s.Start()
 	t.Cleanup(s.Close)
-	return f, New(f.port, tokenFile(t, f.token+"\r\n"))
+	return s.Close, rec
 }
 
 func tokenFile(t *testing.T, content string) string {
@@ -133,6 +145,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *fake) rejectNext(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reject = n
+}
+
 // count returns how often a request arrived.
 func (f *fake) count(request string) int {
 	f.mu.Lock()
@@ -156,7 +174,7 @@ func TestGet(t *testing.T) {
 			t.Fatalf("%+v, %v", out, err)
 		}
 	}
-	if n := f.count("GET /api/alerts?limit=5"); n != 2 || f.count(hello) != 1 {
+	if n := f.count("GET /api/alerts?limit=5"); n != 2 || f.count(hello) != 2 || f.sessions != 1 {
 		t.Errorf("requests %q", f.requests)
 	}
 	if strings.Contains(f.rec.String(), f.token) {
@@ -182,7 +200,7 @@ func TestImpostorLearnsNothing(t *testing.T) {
 	for name, prove := range map[string]func(f *fake, client, server string) string{
 		"random":    func(*fake, string, string) string { return session.Random() },
 		"empty":     func(*fake, string, string) string { return "" },
-		"reflected": func(_ *fake, client, _ string) string { return client },
+		"own nonce": func(_ *fake, client, _ string) string { return client },
 		"no token": func(f *fake, client, server string) string {
 			return session.Proof("", session.Server, f.port, client, server)
 		},
@@ -213,6 +231,91 @@ func TestImpostorLearnsNothing(t *testing.T) {
 				t.Errorf("requests %q", f.requests)
 			}
 		})
+	}
+}
+
+func TestServerIsReplacedAfterLogin(t *testing.T) {
+	f, c := start(t)
+	get := func() error { return c.Get(context.Background(), "/api/drives", nil) }
+	if err := get(); err != nil {
+		t.Fatal(err)
+	}
+	f.stop()
+	_, rec := serve(t, f.port, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"drives": [], "nonce": %q, "proof": %q}`, session.Random(), session.Random())
+	}))
+	for range 2 {
+		if err := get(); !errors.Is(err, ErrImpostor) {
+			t.Errorf("error %v", err)
+		}
+	}
+	seen := rec.String()
+	if !strings.Contains(seen, hello) {
+		t.Fatal("nothing was recorded")
+	}
+	if strings.Contains(seen, f.token) || strings.Contains(seen, "key-1") || strings.Contains(seen, "/api/drives") {
+		t.Error("the token, the session key or the request was sent")
+	}
+	if c.key != "" {
+		t.Error("the session key was kept")
+	}
+}
+
+func TestPathMustStartWithSlash(t *testing.T) {
+	f, c := start(t)
+	if err := c.Get(context.Background(), "/api/drives", nil); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.requests)
+	for _, path := range []string{"", "@localhost/x", "0/x", "api/drives"} {
+		if err := c.Get(context.Background(), path, nil); err == nil || errors.Is(err, ErrUnreachable) {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+	if len(f.requests) != before {
+		t.Errorf("requests %q", f.requests[before:])
+	}
+}
+
+func TestMalformedAnswerIsNotQuoted(t *testing.T) {
+	const marker = "MARKER"
+	for name, raw := range map[string]string{
+		"status line": marker + "\r\n\r\n",
+		"header":      "HTTP/1.1 200 OK\r\n" + marker + "\r\n\r\n",
+		"location":    "HTTP/1.1 302 Found\r\nLocation: http://%zz" + marker + "\r\nContent-Length: 0\r\n\r\n",
+		"length":      "HTTP/1.1 200 OK\r\nContent-Length: " + marker + "\r\n\r\n",
+		"body":        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + marker + "\r\n",
+	} {
+		_, rec := serve(t, 0, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprint(conn, raw)
+			conn.Close()
+		}))
+		c := New(rec.Addr().(*net.TCPAddr).Port, tokenFile(t, session.Random()))
+		err := c.Get(context.Background(), "/api/drives", nil)
+		if !errors.Is(err, ErrUnreachable) || strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestDeadline(t *testing.T) {
+	release := make(chan struct{})
+	_, rec := serve(t, 0, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer close(release)
+	c := New(rec.Addr().(*net.TCPAddr).Port, tokenFile(t, session.Random()))
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	byContext := c.Get(ctx, "/api/drives", nil)
+	c.http.Timeout = 50 * time.Millisecond
+	for _, err := range []error{byContext, c.Get(context.Background(), "/api/drives", nil)} {
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrUnreachable) {
+			t.Errorf("%v", err)
+		}
 	}
 }
 
@@ -288,12 +391,12 @@ func TestRejectedSessionIsRenewedOnce(t *testing.T) {
 	if err := get(); err != nil {
 		t.Fatal(err)
 	}
-	f.reject = 1
-	if err := get(); err != nil || f.count(hello) != 2 || f.count("GET /api/drives") != 3 {
+	f.rejectNext(1)
+	if err := get(); err != nil || f.sessions != 2 || f.count("GET /api/drives") != 3 {
 		t.Errorf("one 401: %v, requests %q", err, f.requests)
 	}
-	f.reject = 100
-	if err := get(); err == nil || f.count(hello) != 3 || f.count("GET /api/drives") != 5 {
+	f.rejectNext(100)
+	if err := get(); err == nil || f.sessions != 3 || f.count("GET /api/drives") != 5 {
 		t.Errorf("only 401: %v, requests %q", err, f.requests)
 	}
 }
@@ -311,7 +414,7 @@ func TestErrorAnswer(t *testing.T) {
 			t.Errorf("%d: %v", status, err)
 		}
 	}
-	if f.count("GET /elsewhere") != 0 || f.count(hello) != 1 {
+	if f.count("GET /elsewhere") != 0 || f.sessions != 1 {
 		t.Errorf("requests %q", f.requests)
 	}
 }

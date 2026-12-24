@@ -1,6 +1,10 @@
 // Package client talks to the local API for the programs of the user. Any program
 // can take the port while the service is stopped, so the server has to prove that
-// it knows the API token before it learns anything.
+// it knows the API token before a proof, a session key or a request is sent.
+//
+// The proof does not cover the request that follows it on a connection of its own.
+// A program that takes the port in the milliseconds between them can still learn
+// the session key, and answer that request itself. It never learns the token.
 package client
 
 import (
@@ -71,12 +75,20 @@ func (c *Client) DashboardURL(ctx context.Context) (string, error) {
 	return c.address("/#code=" + answer.Code), nil
 }
 
-// Get decodes the answer to path into out, which may be nil.
+// Get decodes the answer to path into out, which may be nil. It checks the server
+// each time, also when it has a session already.
 func (c *Client) Get(ctx context.Context, path string, out any) error {
+	if !strings.HasPrefix(path, "/") { // could change the host in the address
+		return errors.New("alamat API harus diawali /")
+	}
 	c.mu.Lock()
 	key := c.key
 	c.mu.Unlock()
 	if key != "" {
+		if _, err := c.verify(ctx); err != nil {
+			c.forget(key)
+			return err
+		}
 		status, err := c.do(ctx, http.MethodGet, path, key, nil, out)
 		if err != nil || status == http.StatusOK {
 			return err
@@ -96,31 +108,51 @@ func (c *Client) Get(ctx context.Context, path string, out any) error {
 	return err
 }
 
-// login opens a new session.
-func (c *Client) login(ctx context.Context) (key string, err error) {
+// forget drops key, unless another call has opened a new session since.
+func (c *Client) forget(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.key == key {
+		c.key = ""
+	}
+}
+
+// exchange is a hello that the server answered with a right proof.
+type exchange struct{ token, nonce, serverNonce string }
+
+// verify makes the server prove that it knows the token.
+func (c *Client) verify(ctx context.Context) (exchange, error) {
 	data, err := os.ReadFile(c.tokenPath)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrNoToken, err)
+		return exchange{}, fmt.Errorf("%w: %w", ErrNoToken, err)
 	}
 	token := strings.TrimSpace(string(data))
 	if !session.Valid(token) { // anyone could prove to know an empty one
-		return "", fmt.Errorf("%w: isi file %q tidak valid", ErrNoToken, c.tokenPath)
+		return exchange{}, fmt.Errorf("%w: isi file %q tidak valid", ErrNoToken, c.tokenPath)
 	}
 
 	nonce := session.Random()
 	var server struct{ Nonce, Proof string }
 	status, err := c.do(ctx, http.MethodPost, "/api/session/hello", "", map[string]string{"nonce": nonce}, &server)
 	if err != nil && !errors.Is(err, errAnswer) {
-		return "", err
+		return exchange{}, err
 	}
 	want := session.Proof(token, session.Server, c.port, nonce, server.Nonce)
 	if err != nil || status != http.StatusOK || subtle.ConstantTimeCompare([]byte(server.Proof), []byte(want)) != 1 {
-		return "", ErrImpostor
+		return exchange{}, ErrImpostor
 	}
+	return exchange{token, nonce, server.Nonce}, nil
+}
 
+// login opens a new session.
+func (c *Client) login(ctx context.Context) (key string, err error) {
+	x, err := c.verify(ctx)
+	if err != nil {
+		return "", err
+	}
 	var answer struct{ Session string }
-	status, err = c.do(ctx, http.MethodPost, "/api/session", "", map[string]string{
-		"nonce": server.Nonce, "proof": session.Proof(token, session.Client, c.port, nonce, server.Nonce)}, &answer)
+	status, err := c.do(ctx, http.MethodPost, "/api/session", "", map[string]string{
+		"nonce": x.serverNonce, "proof": session.Proof(x.token, session.Client, c.port, x.nonce, x.serverNonce)}, &answer)
 	switch {
 	case err != nil:
 		return "", err
@@ -158,7 +190,7 @@ func (c *Client) do(ctx context.Context, method, path, key string, in, out any) 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
+		return 0, unreachable(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || out == nil {
@@ -166,12 +198,22 @@ func (c *Client) do(ctx context.Context, method, path, key string, in, out any) 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
+		return 0, unreachable(err)
 	}
 	if json.Unmarshal(data, out) != nil {
 		return resp.StatusCode, errAnswer
 	}
 	return resp.StatusCode, nil
+}
+
+// unreachable leaves the text of err out, because it can quote whoever answered.
+func unreachable(err error) error {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return fmt.Errorf("%w: %w", ErrUnreachable, cause)
+		}
+	}
+	return ErrUnreachable
 }
 
 func (c *Client) address(path string) string {
