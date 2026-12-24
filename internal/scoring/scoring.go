@@ -175,6 +175,7 @@ func reportedRules(m, known model.Metrics) map[string]bool {
 		"smart_failed":              m.SmartPassed != nil,
 		"nvme_reliability":          m.CriticalWarning != nil,
 		"nvme_backup_failed":        m.CriticalWarning != nil,
+		"nvme_temperature":          m.CriticalWarning != nil,
 		"ata_prefail":               m.PrefailBelowThreshold != nil,
 		"spare_below_threshold":     spare || m.CriticalWarning != nil,
 		"spare_low":                 spare,
@@ -260,6 +261,10 @@ func latestReasons(m model.Metrics, failed bool) []Reason {
 			fmt.Sprintf("Peringatan kritis NVMe 0x%02X: cadangan daya memori volatil gagal", warning))
 	}
 
+	if warning&0x02 != 0 {
+		penalize("nvme_temperature", 20, 0,
+			fmt.Sprintf("Peringatan kritis NVMe 0x%02X: drive sendiri melaporkan peringatan suhu", warning))
+	}
 	if p := m.PercentageUsed; p != nil {
 		points := 0
 		switch {

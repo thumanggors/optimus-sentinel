@@ -111,7 +111,7 @@ func TestNewAlertFields(t *testing.T) {
 
 func TestSeverityByRule(t *testing.T) {
 	for rule, want := range map[string]Severity{
-		"temp_critical": Critical, "temp_warning": Warning, "offline_uncorrectable": Warning,
+		"temp_critical": Critical, "temp_warning": Warning, "nvme_temperature": Warning, "offline_uncorrectable": Warning,
 		"media_errors_rising": Warning, "realloc_rising": Warning, "pending_rising": Warning,
 		"reported_uncorrect_rising": Warning, "crc_rising": Warning,
 		"wear_used": 0, "spare_low": Warning, "media_errors": 0, "realloc": 0, "reported_uncorrect": 0,

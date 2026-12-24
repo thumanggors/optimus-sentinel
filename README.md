@@ -48,6 +48,8 @@ icacls "C:\ProgramData\OptimusSentinel" /inheritance:r /grant:r "*S-1-5-18:(OI)(
 
 `S-1-5-18` adalah SYSTEM dan `S-1-5-32-544` adalah grup Administrators. SID dipakai karena nama grup berbeda di Windows berbahasa lain.
 
+Perintah `/setowner` harus melaporkan berhasil, tanpa file yang gagal diproses. Bila gagal, jangan pakai folder itu: pemilik folder tetap bisa mengubah izinnya.
+
 Bila `mkdir` melaporkan foldernya sudah ada, jangan lanjutkan: orang lain mungkin yang membuatnya. Periksa isinya, lalu pakai nama folder lain atau hapus folder itu dan ulangi.
 
 Setelah itu periksa hasilnya:

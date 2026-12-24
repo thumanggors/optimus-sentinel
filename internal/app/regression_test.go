@@ -496,3 +496,35 @@ func TestReminderAfterNotificationFromTheFuture(t *testing.T) {
 		t.Errorf("smart_failed sent %d times, want no second reminder", n)
 	}
 }
+
+func TestTemperatureBitWarnsOnce(t *testing.T) {
+	for _, temp := range []int{40, 70} { // normal, and exactly at the default limit
+		e := newEnv(t)
+		e.col.set(nvme, nvmeLog(temp, 1, 100, 0, false, 2), nil)
+		var id string
+		for range 100 { // more than a day
+			id = e.cycle()[0].Device.ID
+		}
+		if a := e.active(id); len(a) != 1 || a[0].RuleID != "nvme_temperature" || a[0].Severity != alert.Warning || a[0].Value != 0 {
+			t.Errorf("%d degrees: active %+v", temp, a)
+		}
+		if n := e.sentCount("nvme_temperature"); n != 1 {
+			t.Errorf("%d degrees: sent %d times", temp, n)
+		}
+		// A missing health log is no recovery, a cleared bit is.
+		e.col.set(nvme, nvmeNoLog, nil)
+		for range 3 {
+			e.cycle()
+		}
+		if a, ok := e.alert(id, "nvme_temperature"); !ok || a.OKStreak != 0 {
+			t.Errorf("%d degrees, no log: open %v, streak %d", temp, ok, a.OKStreak)
+		}
+		e.col.set(nvme, nvmeLog(temp, 1, 100, 0, true, 0), nil)
+		for range 3 {
+			e.cycle()
+		}
+		if got := e.active(id); len(got) != 0 {
+			t.Errorf("%d degrees: still open %+v", temp, got)
+		}
+	}
+}

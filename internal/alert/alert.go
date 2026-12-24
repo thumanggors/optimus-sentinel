@@ -196,7 +196,7 @@ func severityOf(r scoring.Reason) Severity {
 	switch r.RuleID {
 	case "temp_critical":
 		return Critical
-	case "temp_warning", "spare_low", "pending", "offline_uncorrectable", "media_errors_rising", "realloc_rising",
+	case "temp_warning", "nvme_temperature", "spare_low", "pending", "offline_uncorrectable", "media_errors_rising", "realloc_rising",
 		"pending_rising", "reported_uncorrect_rising", "crc_rising":
 		return Warning
 	case "wear_used":

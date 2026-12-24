@@ -70,7 +70,7 @@ func TestAssessRules(t *testing.T) {
 		{"read only", func(m *model.Metrics) { m.CriticalWarning = model.Ptr(uint8(0x08)) }, 15},
 		{"backup failed", func(m *model.Metrics) { m.CriticalWarning = model.Ptr(uint8(0x10)) }, 40},
 		{"spare bit", func(m *model.Metrics) { m.CriticalWarning = model.Ptr(uint8(0x01)) }, 25},
-		{"temperature bit ignored", func(m *model.Metrics) { m.CriticalWarning = model.Ptr(uint8(0x02)) }, 100},
+		{"temperature bit", func(m *model.Metrics) { m.CriticalWarning = model.Ptr(uint8(0x02)) }, 80},
 		{"used 79", func(m *model.Metrics) { m.PercentageUsed = model.Ptr(79) }, 100},
 		{"used 80", func(m *model.Metrics) { m.PercentageUsed = model.Ptr(80) }, 100},
 		{"used 90", func(m *model.Metrics) { m.PercentageUsed = model.Ptr(90) }, 87},
@@ -278,7 +278,7 @@ func TestSmartFailedExplainedByWarningBits(t *testing.T) {
 		warning  *uint8
 		want     int
 	}{
-		{"NVMe", model.Ptr[uint8](0x02), 100},
+		{"NVMe", model.Ptr[uint8](0x02), 80},
 		{"NVMe", model.Ptr[uint8](0x10), 40},
 		{"NVMe", model.Ptr[uint8](0x12), 40},
 		{"NVMe", model.Ptr[uint8](0x00), 10},
@@ -318,5 +318,23 @@ func TestReasonFromAnOlderSampleSaysSo(t *testing.T) {
 	eq(t, score(t, got), 90)
 	if len(got.Reasons) != 1 || !strings.Contains(got.Reasons[0].Message, "tidak dilaporkan pada pembacaan terbaru") {
 		t.Errorf("reasons = %+v", got.Reasons)
+	}
+}
+
+// The drive's own warning counts even when the temperature is not above a limit.
+func TestTemperatureBitCountsBelowTheLimits(t *testing.T) {
+	for _, c := range []int{40, 70} { // normal, and exactly at the default limit
+		m := temp(c)
+		m.SmartPassed, m.CriticalWarning = model.Ptr(false), model.Ptr(uint8(0x02))
+		got := Assess(series(pt{0, m}, pt{0, m}, pt{0, m}, pt{0, m}))
+		eq(t, score(t, got), 80)
+		eq(t, got.Status, Status("attention"))
+		if !slices.Equal(ruleIDs(got), []string{"nvme_temperature"}) {
+			t.Errorf("%d degrees: rules = %v", c, ruleIDs(got))
+			continue
+		}
+		if msg := got.Reasons[0].Message; !strings.Contains(msg, "suhu") || strings.ContainsRune(msg, '\u2014') {
+			t.Errorf("bad message %q", msg)
+		}
 	}
 }
