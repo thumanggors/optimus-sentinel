@@ -123,12 +123,14 @@ func checkURL(raw string) error {
 	return errors.New("webhook: URL must use https (http is allowed only for localhost and 127.0.0.1)")
 }
 
-// client returns a copy of w.Client that does not follow redirects.
+// client returns a copy of w.Client that does not follow redirects and has no
+// cookie jar, so only the payload and its signature are sent.
 func (w Webhook) client() *http.Client {
 	var c http.Client
 	if w.Client != nil {
 		c = *w.Client
 	}
+	c.Jar = nil
 	next := c.Transport
 	if next == nil {
 		next = http.DefaultTransport
@@ -158,6 +160,9 @@ func post(ctx context.Context, client *http.Client, target, signature string, bo
 	if err != nil {
 		return false, errors.New("webhook: cannot build the request")
 	}
+	// The transport logs bytes a server sends past Content-Length on an idle
+	// connection. A connection that is never idle keeps them out of our log.
+	req.Close = true
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(signatureHeader, signature)
 
@@ -174,7 +179,7 @@ func post(ctx context.Context, client *http.Client, target, signature string, bo
 		return true, errors.New("webhook: network error")
 	}
 	defer resp.Body.Close()
-	// Draining lets the connection be reused; the content is of no interest.
+	// Lets the server finish a short answer; the content is of no interest.
 	io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {

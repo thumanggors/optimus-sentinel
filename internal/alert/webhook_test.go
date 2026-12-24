@@ -1,6 +1,8 @@
 package alert
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,11 +10,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -328,5 +336,101 @@ func TestCancelStopsRetries(t *testing.T) {
 	attempts, err = w.Send(ctx, testAlert, testDevice)
 	if attempts != 0 || calls != 1 || !errors.Is(err, context.Canceled) {
 		t.Errorf("already cancelled: attempts = %d, calls = %d, err = %v", attempts, calls, err)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// The transport logs bytes that arrive on an idle connection, so a server
+// sending more than its Content-Length must not get them into our log.
+func TestExtraResponseBytesAreNotLogged(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		reader := bufio.NewReader(conn)
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			return
+		}
+		io.Copy(io.Discard, req.Body)
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\nresponse-body-marker")
+		io.Copy(io.Discard, reader) // until the client closes
+	}()
+
+	var logged lockedBuffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	w := Webhook{URL: "http://" + listener.Addr().String(), Secret: []byte(testSecret),
+		Client: &http.Client{Transport: transport}}
+	if attempts, err := w.Send(context.Background(), testAlert, testDevice); attempts != 1 || err != nil {
+		t.Fatalf("attempts = %d, err = %v", attempts, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Error("connection was kept open")
+	}
+	time.Sleep(100 * time.Millisecond) // the transport logs from its own goroutine
+	if got := logged.String(); got != "" {
+		t.Errorf("logged: %q", got)
+	}
+}
+
+func TestCookieJarNotUsed(t *testing.T) {
+	var cookie atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie.Store(r.Header.Get("Cookie"))
+		http.SetCookie(w, &http.Cookie{Name: "from-server", Value: "x"})
+	}))
+	defer srv.Close()
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar.SetCookies(target, []*http.Cookie{{Name: "session", Value: "private"}})
+	client := &http.Client{Jar: jar}
+
+	w := Webhook{URL: srv.URL, Secret: []byte(testSecret), Client: client}
+	if _, err := w.Send(context.Background(), testAlert, testDevice); err != nil {
+		t.Fatal(err)
+	}
+	if got := cookie.Load(); got != "" {
+		t.Errorf("Cookie header = %q", got)
+	}
+	if stored := jar.Cookies(target); len(stored) != 1 || client.Jar != jar {
+		t.Errorf("caller's jar was changed: %v", stored)
 	}
 }
