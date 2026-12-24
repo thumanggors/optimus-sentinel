@@ -728,3 +728,19 @@ func TestFailedScanDoesNotEndScanProblems(t *testing.T) {
 		t.Errorf("log:\n%s", &out)
 	}
 }
+
+func TestStartedIsCalledOnlyWhenMonitoring(t *testing.T) {
+	calls := 0
+	s := newSetup(t)
+	s.Started = func() { calls++ }
+	must(t, start(t, s).stop())
+	if calls != 1 {
+		t.Errorf("%d calls", calls)
+	}
+	s = newSetup(t)
+	s.Started = func() { calls++ }
+	s.CheckBinary = func(string) error { return errors.New("x") }
+	if err := Run(context.Background(), s.Options); err == nil || calls != 1 {
+		t.Errorf("err %v, %d calls", err, calls)
+	}
+}

@@ -766,7 +766,7 @@ func TestTokenIsSharedAgainWhenItExists(t *testing.T) {
 	if _, err := EnsureToken(dir); err == nil {
 		t.Error("a token that cannot be shared was accepted")
 	}
-	if _, err := os.Stat(filepath.Join(dir, tokenFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, TokenFile)); err != nil {
 		t.Errorf("the existing token is gone: %v", err)
 	}
 }

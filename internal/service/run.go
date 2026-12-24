@@ -52,6 +52,8 @@ type Options struct {
 	SecureDir   func(path string) error // nil = platform.SecureDataDir
 	CheckBinary func(path string) error // nil = platform.CheckAdminOnly
 
+	Started func() // called once the monitoring runs; may be nil
+
 	minute      time.Duration // the unit of the configured interval
 	sendEvery   time.Duration // between two runs of the dispatcher
 	listenEvery time.Duration // between two attempts to start the API
@@ -169,6 +171,9 @@ func Run(ctx context.Context, o Options) (err error) {
 	s.use(c)
 
 	s.log.printf("service mulai")
+	if o.Started != nil {
+		o.Started()
+	}
 	var work sync.WaitGroup
 	work.Go(func() { s.monitor(ctx) })
 	work.Go(func() { s.send(ctx) })

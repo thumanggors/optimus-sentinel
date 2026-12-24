@@ -1,0 +1,23 @@
+# BELUM DIUJI: unit ini belum pernah dijalankan di Linux sungguhan.
+#
+# Folder /var/lib/optimus-sentinel harus sudah ada, karena ProtectSystem=strict
+# mencegah program membuatnya. Lihat README.
+
+[Unit]
+Description=Optimus Sentinel, pemantau kesehatan SSD dan HDD
+# Selalu dicoba lagi: service yang menyerah berarti drive tidak dipantau.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/sentineld run
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/optimus-sentinel
+# SQLite butuh folder sementara yang bisa ditulis.
+PrivateTmp=yes
+# PrivateDevices tidak dipakai, karena akan menyembunyikan drive.
+
+[Install]
+WantedBy=multi-user.target

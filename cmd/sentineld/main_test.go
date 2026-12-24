@@ -17,6 +17,7 @@ import (
 	"optimus-sentinel/internal/app"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
+	"optimus-sentinel/internal/service"
 )
 
 // fakeEnv makes this test binary answer like smartctl, so that whole runs can be
@@ -24,6 +25,8 @@ import (
 const fakeEnv = "SENTINEL_TEST_SMARTCTL"
 
 func TestMain(m *testing.M) {
+	installService = func(service.InstallOptions) error { panic("a test reached the service manager") }
+	uninstallService = func() error { panic("a test reached the service manager") }
 	report := os.Getenv(fakeEnv)
 	switch {
 	case report == "":
@@ -124,7 +127,7 @@ func exec(t *testing.T, secret string, args ...string) (code int, stdout, stderr
 		}
 		return ""
 	}
-	code = run(context.Background(), args, getenv, &out, &errOut)
+	code = run(context.Background(), args, getenv, &out, &errOut, nil)
 	return code, out.String(), errOut.String()
 }
 
@@ -255,7 +258,7 @@ func TestRunRefusesAFolderOfAUser(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // nothing is monitored even if an account such as SYSTEM gets past the check
 	var stderr bytes.Buffer
-	code := run(ctx, []string{"run", "--data", dir}, os.Getenv, io.Discard, &stderr)
+	code := run(ctx, []string{"run", "--data", dir}, os.Getenv, io.Discard, &stderr, nil)
 	if code != 1 || !strings.Contains(stderr.String(), "ditolak") {
 		t.Errorf("code %d, stderr %q", code, &stderr)
 	}

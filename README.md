@@ -2,15 +2,16 @@
 
 Pemantau kesehatan SSD dan HDD. Program membaca data SMART lewat `smartctl`, menyimpan histori di SQLite, lalu memberi skor beserta alasan dan tingkat keyakinannya. Program hanya membaca: tidak ada perintah yang mengubah drive.
 
-Yang tersedia sekarang adalah perintah sekali jalan `sentineld once` dan pemantauan terus-menerus `sentineld run`. Pemasangan sebagai service, jendela aplikasi, dan installer belum dibuat.
+Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, dan pemasangan sebagai service. Jendela aplikasi dan installer belum dibuat.
 
 ## Status pengujian
 
 - Diuji satu kali pada 2026-12-24 di Windows 11 dengan smartmontools 7.5: satu NVMe internal (Intel) dan satu NVMe lewat USB (bridge Realtek). Keduanya terbaca, dan nilai utama di database cocok dengan keluaran `smartctl`.
 - **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, pemakaian berhari-hari, dan webhook ke server sungguhan.
-- `sentineld run` baru diuji lewat tes otomatis dengan drive palsu, belum dengan `smartctl` sungguhan atau sebagai service.
+- `sentineld run` baru diuji lewat tes otomatis dengan drive palsu, belum dengan `smartctl` sungguhan.
+- **`sentineld install`, `sentineld uninstall`, dan service-nya belum pernah dijalankan di sistem sungguhan.** Tes otomatis memakai pengelola service tiruan, jadi pemasangan, start otomatis, restart setelah gagal, dan catatan di Event Viewer belum terbukti bekerja. Pembuatan folder data dengan hak Administrator juga belum pernah dijalankan.
+- Unit systemd di `packaging/linux` dan langkah pemasangan Linux belum pernah dijalankan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan.
-- Perintah izin folder di bagian [Folder database](#folder-database) ditulis dari dokumentasi `icacls` dan belum dijalankan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
 
 ## Kebutuhan
@@ -36,41 +37,104 @@ Linux, dari Git Bash atau shell Linux:
 GOOS=linux CGO_ENABLED=0 go build -o dist/sentineld ./cmd/sentineld
 ```
 
-## Folder database
+## Folder data
 
-Di Windows, pengguna biasa boleh membuat file dan folder di dalam `C:\ProgramData`. Folder yang dibuat di sana mewarisi izin itu. Tanpa langkah di bawah, pengguna biasa bisa menaruh file di folder database, atau membuat foldernya lebih dulu dan memilikinya. Akibatnya histori bisa dipalsukan, alert bisa disembunyikan, atau program yang berjalan sebagai SYSTEM bisa diarahkan menulis ke tempat lain.
+`install` dan `run` membuat folder datanya sendiri, jadi izinnya tidak perlu diatur dengan tangan. Di Windows foldernya `C:\ProgramData\OptimusSentinel`, dan izin untuk SYSTEM dan Administrators saja dipasang pada saat folder dibuat. Pengguna biasa tidak bisa menaruh atau mengubah file di sana.
 
-Buat folder itu sekali, sebelum pemakaian pertama, di terminal Administrator:
+Bila foldernya sudah ada, isi dan izinnya hanya diperiksa, tidak diubah:
+
+- Folder atau isi yang bisa diubah pengguna biasa ditolak, begitu juga symlink dan junction. Pengguna biasa boleh membuat folder di `C:\ProgramData`, jadi folder seperti itu bisa saja disiapkan orang lain.
+- `install` juga menolak folder yang sudah berisi, karena izin yang benar tidak membuktikan siapa yang membuat isinya. Periksa isinya dulu. Bila memang dari pemasangan sebelumnya, ulangi dengan `--use-existing-data`.
+
+`once` tidak mengatur atau memeriksa izin folder `--db`. Pilih folder yang hanya bisa ditulis admin, seperti pada contoh di bawah. Jangan memakai `C:\ProgramData\OptimusSentinel` sebelum service terpasang: folder yang dibuat `once` di sana mewarisi izin yang longgar, dan `install` akan menolaknya.
+
+## Pasang sebagai service (Windows)
+
+Bagian ini belum pernah dijalankan di sistem sungguhan, lihat [Status pengujian](#status-pengujian).
+
+1. Pasang smartmontools.
+2. Salin program ke folder yang hanya bisa ditulis admin. Service berjalan sebagai SYSTEM, jadi `install` menolak program atau `smartctl` yang bisa diubah pengguna biasa. Di Command Prompt sebagai Administrator, dari folder proyek:
+
+   ```
+   mkdir "C:\Program Files\OptimusSentinel"
+   copy dist\sentineld.exe "C:\Program Files\OptimusSentinel\"
+   ```
+
+3. Pasang dan mulai service. `--user` adalah akun yang boleh membaca token API; nama akun yang sedang dipakai bisa dilihat dengan `whoami`.
+
+   ```
+   "C:\Program Files\OptimusSentinel\sentineld.exe" install --user "NAMA-PC\nama"
+   ```
+
+   Tambahkan `--smartctl "<path absolut>"` bila `smartctl` tidak ada di `C:\Program Files\smartmontools\bin`.
+
+Service bernama `OptimusSentinel`, mulai bersama Windows, dan dimulai lagi setelah 60 detik bila gagal.
+
+Periksa:
 
 ```
-mkdir "C:\ProgramData\OptimusSentinel"
-icacls "C:\ProgramData\OptimusSentinel" /setowner "*S-1-5-32-544"
-icacls "C:\ProgramData\OptimusSentinel" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+sc query OptimusSentinel
 ```
 
-`S-1-5-18` adalah SYSTEM dan `S-1-5-32-544` adalah grup Administrators. SID dipakai karena nama grup berbeda di Windows berbahasa lain.
+Kesalahan saat service mulai atau berhenti dicatat di Event Viewer, bagian Windows Logs, Application, dengan sumber `OptimusSentinel`. Yang terjadi selama pemantauan dicatat di `sentineld.log` di folder data, yang hanya bisa dibaca admin.
 
-Perintah `/setowner` harus melaporkan berhasil, tanpa file yang gagal diproses. Bila gagal, jangan pakai folder itu: pemilik folder tetap bisa mengubah izinnya.
-
-Bila `mkdir` melaporkan foldernya sudah ada, jangan lanjutkan: orang lain mungkin yang membuatnya. Periksa isinya, lalu pakai nama folder lain atau hapus folder itu dan ulangi.
-
-Setelah itu periksa hasilnya:
+Hapus:
 
 ```
-icacls "C:\ProgramData\OptimusSentinel"
-dir /a "C:\ProgramData\OptimusSentinel"
+"C:\Program Files\OptimusSentinel\sentineld.exe" uninstall
 ```
 
-Perintah pertama harus menampilkan hanya dua entri, untuk SYSTEM dan Administrators, dan tidak ada yang bertanda `(I)`. Perintah kedua (untuk Command Prompt; di PowerShell pakai `Get-ChildItem -Force`) harus menampilkan folder kosong.
+Service dihentikan dan dihapus. Folder data tidak disentuh; hapus sendiri bila historinya tidak diperlukan lagi.
 
-**Batasan:** `run` membuat folder yang belum ada dengan izin yang benar dan menolak folder yang bisa diubah pengguna biasa. `once` membuat folder yang belum ada, tetapi tidak mengatur atau memeriksa izinnya, dan tidak memperingatkan bila foldernya bisa ditulis pengguna biasa.
+## Pasang dengan systemd (Linux)
+
+Langkah dan unit ini belum pernah dijalankan. Sebagai root, dari folder proyek:
+
+```
+install -m 0755 dist/sentineld /usr/local/bin/sentineld
+groupadd --system --force sentinel
+install -d -o root -g sentinel -m 0750 /var/lib/optimus-sentinel
+install -m 0644 packaging/linux/sentineld.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now sentineld
+```
+
+Di sini folder datanya dibuat lebih dulu, karena unit itu melarang program menulis di luar folder tersebut. Anggota grup `sentinel` boleh membaca token API.
+
+Periksa dengan `systemctl status sentineld` dan `journalctl -u sentineld`. Untuk menghapus:
+
+```
+systemctl disable --now sentineld
+rm /etc/systemd/system/sentineld.service
+systemctl daemon-reload
+```
+
+## API
+
+API hanya terbuka di `127.0.0.1`, port bawaan 47800, dan setiap permintaan butuh token. Dari PowerShell, dengan akun yang disebut di `--user`, tanpa hak Administrator:
+
+```
+$token = [IO.File]::ReadAllText("C:\ProgramData\OptimusSentinel\api.token").Trim()
+curl.exe -H "Authorization: Bearer $token" http://127.0.0.1:47800/api/drives
+curl.exe -H "Authorization: Bearer $token" http://127.0.0.1:47800/api/alerts
+```
+
+Akun itu hanya bisa membaca `api.token`. Folder datanya sendiri tidak bisa dibuka atau dilihat isinya, jadi sebutkan path lengkapnya. Perintah `type` di Command Prompt gagal karena perlu melihat isi folder. Cara ini mengandalkan hak "Bypass traverse checking", yang secara bawaan dimiliki semua pengguna Windows; bila dicabut lewat kebijakan, token hanya terbaca dari terminal Administrator.
+
+Di Linux, tanpa menampilkan token di daftar proses:
+
+```
+{ printf 'Authorization: Bearer '; cat /var/lib/optimus-sentinel/api.token; } | curl -H @- http://127.0.0.1:47800/api/drives
+```
+
+Bila `api.token` dihapus, service membuat token baru saat dijalankan ulang, tetapi di Windows akun `--user` tidak lagi punya akses. Jalankan `uninstall`, lalu `install` dengan `--use-existing-data`.
 
 ## Pemakaian
 
-Siapkan dulu [folder database](#folder-database). Di terminal Administrator (sesuaikan path `smartctl` dengan lokasi pemasangan):
+Di terminal Administrator (sesuaikan path `smartctl` dengan lokasi pemasangan):
 
 ```
-dist\sentineld.exe once --db C:\ProgramData\OptimusSentinel\once.db --smartctl "C:\Program Files\smartmontools\bin\smartctl.exe"
+dist\sentineld.exe once --db "C:\Program Files\OptimusSentinel\data\once.db" --smartctl "C:\Program Files\smartmontools\bin\smartctl.exe"
 ```
 
 | Opsi | Arti |

@@ -18,8 +18,10 @@ import (
 	"time"
 )
 
+// TokenFile is the name of the file in the data folder that holds the API token.
+const TokenFile = "api.token"
+
 const (
-	tokenFile   = "api.token"
 	cookieName  = "sentinel_session"
 	codeLife    = time.Minute
 	sessionLife = 12 * time.Hour
@@ -32,7 +34,7 @@ var share = shareWithGroup
 // existing file is never replaced, not even an invalid one, but it is shared
 // again, because the group of dir may have changed since.
 func EnsureToken(dir string) (string, error) {
-	path := filepath.Join(dir, tokenFile)
+	path := filepath.Join(dir, TokenFile)
 	f, err := os.Open(path)
 	if err == nil {
 		defer f.Close()

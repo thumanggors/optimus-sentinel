@@ -15,9 +15,11 @@ import (
 	"unicode"
 
 	"optimus-sentinel/internal/alert"
+	"optimus-sentinel/internal/api"
 	"optimus-sentinel/internal/app"
 	"optimus-sentinel/internal/collector"
 	"optimus-sentinel/internal/model"
+	"optimus-sentinel/internal/platform"
 	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/service"
 	"optimus-sentinel/internal/store"
@@ -33,6 +35,8 @@ const (
 const usage = `Pemakaian:
   sentineld run [--data <folder>]
   sentineld once --db <path> --smartctl <path absolut> [--webhook <url>]
+  sentineld install --user <DOMAIN\nama> [--smartctl <path absolut>] [--use-existing-data]
+  sentineld uninstall
 
 run memantau terus sampai dihentikan:
   --data      folder data, berupa path absolut yang hanya bisa diubah admin;
@@ -43,20 +47,42 @@ once membaca semua drive satu kali:
   --smartctl  path absolut ke program smartctl
   --webhook   URL tujuan alert; butuh rahasia di variabel ` + secretEnv + `
 
+install memasang program ini sebagai service Windows yang berjalan sebagai SYSTEM,
+lalu memulainya. uninstall menghentikan dan menghapus service itu tanpa menyentuh
+folder data. Di Linux keduanya hanya menampilkan langkah untuk systemd.
+  --user      akun yang boleh membaca token API
+  --smartctl  path absolut ke smartctl, bila bukan di lokasi bawaan
+  --use-existing-data
+              pakai folder data yang sudah berisi; periksa dulu isinya, karena
+              program tidak bisa memastikan siapa yang membuatnya
+
 Jangan jalankan once pada database milik service yang sedang berjalan: alert
 yang baru ditandai sudah dilihat bisa terbuka lagi. Pakai file database lain.
 
 Jalankan sebagai Administrator (Windows) atau root (Linux).
 `
 
+// Replaced in tests, which must never reach the real service manager.
+var (
+	installService   = service.Install
+	uninstallService = service.Uninstall
+)
+
 func main() {
+	if code, hosted := service.Host(func(ctx context.Context, ready func(), report io.Writer) int {
+		return run(ctx, os.Args[1:], os.Getenv, io.Discard, report, ready)
+	}); hosted {
+		os.Exit(code)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, nil)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+// run executes a command. The run command calls started, unless it is nil, once the
+// monitoring has begun.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, started func()) int {
 	// Messages must not quote arguments: a misplaced one may be the webhook URL.
 	misuse := func(msg string) int {
 		fmt.Fprintf(stderr, "Kesalahan: %s\n\n%s", msg, usage)
@@ -68,7 +94,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	switch args[0] {
 	case "once":
 	case "run":
-		return runService(ctx, args[1:], misuse, stdout, stderr)
+		return runService(ctx, args[1:], misuse, stdout, stderr, started)
+	case "install", "uninstall":
+		if service.ManualSteps != "" {
+			fmt.Fprint(stderr, service.ManualSteps)
+			return exitUsage
+		}
+		if args[0] == "install" {
+			return install(args[1:], misuse, stdout, stderr)
+		}
+		return uninstall(args[1:], misuse, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -135,7 +170,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	return exitCode(reports, errors.Join(dbErr, err))
 }
 
-func runService(ctx context.Context, args []string, misuse func(string) int, stdout, stderr io.Writer) int {
+func runService(ctx context.Context, args []string, misuse func(string) int, stdout, stderr io.Writer, started func()) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	data := fs.String("data", "", "")
@@ -153,10 +188,58 @@ func runService(ctx context.Context, args []string, misuse func(string) int, std
 	case given && !filepath.IsAbs(*data): // an empty one must not mean the default
 		return misuse("--data harus berupa path absolut")
 	}
-	if err := service.Run(ctx, service.Options{DataDir: *data}); err != nil {
+	if err := service.Run(ctx, service.Options{DataDir: *data, Started: started}); err != nil {
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
 		return exitFailed
 	}
+	return 0
+}
+
+func install(args []string, misuse func(string) int, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var o service.InstallOptions
+	fs.StringVar(&o.User, "user", "", "")
+	fs.StringVar(&o.Smartctl, "smartctl", "", "")
+	fs.BoolVar(&o.UseExistingData, "use-existing-data", false, "")
+	err := fs.Parse(args)
+	smartctlGiven := false
+	fs.Visit(func(f *flag.Flag) { smartctlGiven = smartctlGiven || f.Name == "smartctl" })
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, usage)
+		return 0
+	case err != nil:
+		return misuse("opsi tidak dikenal atau tidak punya nilai")
+	case fs.NArg() > 0:
+		return misuse("ada argumen berlebih")
+	case o.User == "":
+		return misuse("--user wajib diisi")
+	case smartctlGiven && !filepath.IsAbs(o.Smartctl): // an empty one must not mean the default
+		return misuse("--smartctl harus berupa path absolut")
+	}
+	if err := installService(o); err != nil {
+		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
+		return exitFailed
+	}
+	fmt.Fprintf(stdout, "Service %s terpasang dan berjalan. Token API ada di %s\n",
+		service.Name, filepath.Join(platform.DefaultDataDir(), api.TokenFile))
+	return 0
+}
+
+func uninstall(args []string, misuse func(string) int, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if len(args) > 0 {
+		return misuse("uninstall tidak punya opsi")
+	}
+	if err := uninstallService(); err != nil {
+		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
+		return exitFailed
+	}
+	fmt.Fprintf(stdout, "Service %s dihapus. Folder data %s tidak disentuh.\n", service.Name, platform.DefaultDataDir())
 	return 0
 }
 
