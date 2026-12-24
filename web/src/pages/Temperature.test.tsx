@@ -98,17 +98,51 @@ test("a lost connection asks for one history only, and keeps old charts with a n
   }
 })
 
-test("a history that takes too long does not keep the others from being read", async () => {
-  const fetch = api(sample())
+// slow keeps the history of drive a from being answered.
+function slow(fetch: ReturnType<typeof api>) {
   const usual = fetch.getMockImplementation()!
   fetch.mockImplementation(async (path) => (path.startsWith("/api/drives/a/h") ? new Promise<Response>(() => {}) : usual(path)))
+}
+
+test("a history that takes too long is no lost connection, and the others are read", async () => {
+  slow(api(sample()))
   render(<App />)
   for (const _ of [1, 2, 3]) await pass(0)
   expect(text("Model b")).toContain("Memuat riwayat")
   await pass(60_000)
   await pass(0)
   expect(text("Model a")).toContain("Riwayat belum selesai dibaca dalam batas waktu.")
+  expect(text("Model a")).not.toMatch(/Tidak terhubung|Pastikan service/)
   expect(text("Model b")).toContain("Terbaru")
+})
+
+test("a history that takes too long leaves the older chart, with its time", async () => {
+  slow(await open(sample()))
+  await pass(5 * minute)
+  await pass(minute)
+  await pass(0)
+  expect(text("Model a")).toMatch(/Riwayat belum selesai dibaca dalam batas waktu.*data terakhir dari 14\.05.*Terbaru/)
+  expect(text("Model a")).not.toMatch(/Tidak terhubung|Pastikan service/)
+  expect(text("Model b")).not.toContain("data terakhir")
+})
+
+test("a session that cannot be renewed in time is a lost connection for all histories", async () => {
+  const fetch = api(sample())
+  const usual = fetch.getMockImplementation()!
+  fetch.mockImplementation(async (path) => (path.includes("/history") ? new Response('{"error":"x"}', { status: 401 }) : usual(path)))
+  window.sentinelCode = () => new Promise(() => {})
+  try {
+    render(<App />)
+    for (const _ of [1, 2, 3]) await pass(0)
+    await pass(10_000)
+    for (const name of ["Model a", "Model b", "Model c"]) {
+      expect(text(name)).toContain("Tidak terhubung ke service Optimus Sentinel.")
+      expect(text(name)).not.toContain("Riwayat belum selesai")
+    }
+    expect(fetch.mock.calls.filter(([path]) => path.includes("/history"))).toHaveLength(1)
+  } finally {
+    delete window.sentinelCode
+  }
 })
 
 test("a drive that is not read any more", async () => {

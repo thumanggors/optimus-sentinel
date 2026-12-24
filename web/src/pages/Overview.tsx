@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import type { Alert, Drive, ErrorCounters, TemperatureLimits } from "../api"
 import { DriveCard } from "../components/DriveCard"
 import { Gauge } from "../components/Gauge"
-import { exceeded, limitsOf } from "../components/Limits"
+import { aboveText, exceeded, limitsOf, limitText } from "../components/Limits"
 import { Section } from "../components/Section"
 import { StateView } from "../components/StateView"
 import { DetailsMark, ReadingMarks, StatusIcon, StatusLabel } from "../components/Status"
@@ -165,9 +165,9 @@ function Panel({ title, drives, mark, value }: PanelProps) {
 function temperatureOf(d: Drive, limits: TemperatureLimits | null): Value {
   const text = temperature(d.temperature_c)
   if (d.temperature_c === null || limits === null) return { text }
-  const above = exceeded(d.temperature_c, limits)
-  const { value, label } = above ?? limitsOf(limits)[0]!
-  return { text, hot: above !== undefined, note: `${above ? "di atas " : ""}${label} ${temperature(value)}` }
+  const known = limitsOf(limits)
+  const above = exceeded(d.temperature_c, known)
+  return { text, hot: above !== undefined, note: above ? aboveText(above) : limitText(known[0]!) }
 }
 
 // errorsOf shows the most telling counter that is not 0. The counters mean different

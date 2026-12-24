@@ -278,7 +278,7 @@ test.each([
   serve(answer)
   const got = outcome(call("GET", "/api/drives"))
   await vi.advanceTimersByTimeAsync(10_000)
-  expect(got.value).toMatchObject({ status: 0 })
+  expect(got.value).toMatchObject({ status: 0, timedOut: false }) // it concerns every request
 
   window.sentinelCode = async () => "code"
   serve(server("new"))

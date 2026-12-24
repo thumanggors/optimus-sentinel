@@ -1,4 +1,4 @@
-import { request, usualLimit, within } from "./request"
+import { disconnected, request, usualLimit, within } from "./request"
 
 // The session key is kept per tab, so that reloading the page does not end it.
 const storageKey = "sentinel-session"
@@ -45,16 +45,16 @@ export async function renew(): Promise<boolean> {
 }
 
 async function renewOnce(): Promise<boolean> {
-  let lost: unknown = null
+  let lost = false
   // start may have begun while the app was asked.
   for (const attempt of [() => starting, renewWithApp, () => starting]) {
     try {
       if (await attempt()) return true
-    } catch (error) {
-      lost = error
+    } catch {
+      lost = true
     }
   }
-  if (lost !== null) throw lost
+  if (lost) throw disconnected() // also after a timeout: every request needs the session
   return false
 }
 

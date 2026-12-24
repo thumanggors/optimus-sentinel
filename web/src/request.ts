@@ -1,7 +1,7 @@
 export class ApiError extends Error {
   // The HTTP status, or 0 when the service could not be reached.
   status: number
-  // No answer came in time, which may concern only this request.
+  // This request got no answer in time, which need not concern any other.
   timedOut: boolean
 
   constructor(status: number, message: string, timedOut = false) {
@@ -53,6 +53,6 @@ export function within<T>(limit: number, work: (signal: AbortSignal) => Promise<
   })
 }
 
-function disconnected(timedOut = false): ApiError {
+export function disconnected(timedOut = false): ApiError {
   return new ApiError(0, "Tidak terhubung ke service Optimus Sentinel.", timedOut)
 }

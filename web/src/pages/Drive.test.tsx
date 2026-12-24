@@ -190,7 +190,7 @@ test("charts with their summary, and metrics that the drive does not report", as
   )
   const heat = figure("Suhu")
   expect(heat).toMatch(/ambang drive 70 °C.*batas kritis \(ambang bawaan\) 80 °C/)
-  expect(heat).toMatch(/Terbaru41 °C 24 Des, 14\.05Terendah30 °CTertinggi75 °C di atas ambang drive/)
+  expect(heat).toMatch(/Terbaru41 °C 24 Des, 14\.05Terendah30 °CTertinggi75 °C di atas ambang drive 70 °C/)
   expect(figure("Data tertulis per hari")).toContain("Data tertulis tidak dilaporkan drive ini.")
   expect(figure("Keausan terpakai")).toContain("Keausan terpakai tidak dilaporkan drive ini.")
   expect(figure("Kesalahan media")).toMatch(/Terbaru5 .*Terendah0Tertinggi5/)

@@ -59,7 +59,8 @@ export function useHistories(ids: string[], range: Range): Histories {
           answer = { data: points.filter((p) => isUsableTime(p.taken_at, at)), error: null, at }
         } catch (e) {
           let error = e as ApiError
-          if (error.timedOut) error = new ApiError(0, "Riwayat belum selesai dibaca dalam batas waktu.", true)
+          // A gateway timeout, as the service itself can be reached.
+          if (error.timedOut) error = new ApiError(504, "Riwayat belum selesai dibaca dalam batas waktu.", true)
           else if (error.status === 0 || error.status === 401) lost = error
           answer = { ...(answers.get(id) ?? nothing), error }
         }

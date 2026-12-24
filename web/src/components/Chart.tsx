@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef } from "react"
 import uPlot from "uplot"
 import { dateAndTime, dateText, monthText, timeText } from "../format"
 import { summary } from "../series"
+import { aboveText, exceeded, limitText } from "./Limits"
 
 export type Limit = { value: number; label: string }
 
@@ -54,8 +55,8 @@ export function Chart({ x, y, from, to, format, bars, limits = [], note }: Props
   const found = summary(y, (i) => bars?.[i]!.partial ?? false)!
   const value = (i: number, withTime = bars !== undefined) => {
     const v = y[i]!
-    const above = limits.findLast((l) => v > l.value)
-    const more = [withTime && timeOf(x[i]!, bars?.[i]), above && `di atas ${above.label}`].filter(Boolean).join(", ")
+    const above = exceeded(v, limits)
+    const more = [withTime && timeOf(x[i]!, bars?.[i]), above && aboveText(above)].filter(Boolean).join(", ")
     return (
       <>
         <span className={above && "hot"}>{format(v)}</span>
@@ -70,7 +71,7 @@ export function Chart({ x, y, from, to, format, bars, limits = [], note }: Props
         {limits.map((l, i) => (
           <li key={l.label}>
             <Dashed dash={dashes[i]!} />
-            {l.label} {format(l.value)}
+            {limitText(l)}
           </li>
         ))}
         {bars && y.includes(null) && (
