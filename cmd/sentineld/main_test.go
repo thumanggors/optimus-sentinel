@@ -135,6 +135,11 @@ func TestStartupErrors(t *testing.T) {
 		"relative path":    {"once", "--db", db, "--smartctl", "smartctl"},
 		"extra argument":   {"once", "--db", db, "--smartctl", bin, hookURL},
 		"unknown flag":     {"once", "--db", db, "--smartctl", bin, "--nope"},
+		"run, extra":       {"run", hookURL},
+		"run, flag":        {"run", "--db", db},
+		"run, no value":    {"run", "--data"},
+		"run, empty":       {"run", "--data", ""},
+		"run, relative":    {"run", "--data", "token-abc"},
 		"webhook unsigned": {"once", "--db", db, "--smartctl", bin, "--webhook", hookURL},
 	} {
 		code, _, stderr := exec(t, "", args...)
@@ -233,5 +238,24 @@ func TestUsageWarnsAboutTheServiceDatabase(t *testing.T) {
 	code, stdout, _ := exec(t, "", "help")
 	if code != 0 || !strings.Contains(stdout, "Jangan jalankan once pada database milik service") {
 		t.Errorf("code %d, usage %s", code, stdout)
+	}
+}
+
+// The folder above this one belongs to a user, so the real check refuses it before
+// anything is created, read or opened.
+func TestRunRefusesAFolderOfAUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the temporary folders of root pass")
+	}
+	dir := filepath.Join(t.TempDir(), "data")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // nothing is monitored even if an account such as SYSTEM gets past the check
+	var stderr bytes.Buffer
+	code := run(ctx, []string{"run", "--data", dir}, os.Getenv, io.Discard, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "ditolak") {
+		t.Errorf("code %d, stderr %q", code, &stderr)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("the folder was created")
 	}
 }

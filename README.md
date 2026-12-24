@@ -2,12 +2,13 @@
 
 Pemantau kesehatan SSD dan HDD. Program membaca data SMART lewat `smartctl`, menyimpan histori di SQLite, lalu memberi skor beserta alasan dan tingkat keyakinannya. Program hanya membaca: tidak ada perintah yang mengubah drive.
 
-Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`. Service, jendela aplikasi, dan installer belum dibuat.
+Yang tersedia sekarang adalah perintah sekali jalan `sentineld once` dan pemantauan terus-menerus `sentineld run`. Pemasangan sebagai service, jendela aplikasi, dan installer belum dibuat.
 
 ## Status pengujian
 
 - Diuji satu kali pada 2026-12-24 di Windows 11 dengan smartmontools 7.5: satu NVMe internal (Intel) dan satu NVMe lewat USB (bridge Realtek). Keduanya terbaca, dan nilai utama di database cocok dengan keluaran `smartctl`.
 - **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, pemakaian berhari-hari, dan webhook ke server sungguhan.
+- `sentineld run` baru diuji lewat tes otomatis dengan drive palsu, belum dengan `smartctl` sungguhan atau sebagai service.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan.
 - Perintah izin folder di bagian [Folder database](#folder-database) ditulis dari dokumentasi `icacls` dan belum dijalankan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
@@ -18,7 +19,7 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`. Service, j
 - smartmontools, dipasang terpisah. Program ini tidak membawa atau memasangnya.
 - Hak Administrator (Windows) atau root (Linux), karena akses SMART umumnya membutuhkannya.
 
-`smartctl` ikut berjalan dengan hak admin. Karena itu file dan foldernya sebaiknya hanya bisa ditulis oleh admin. Program meminta path absolut dan tidak mencari di `PATH`, tetapi tidak memeriksa izin filenya.
+`smartctl` ikut berjalan dengan hak admin. Karena itu file dan foldernya sebaiknya hanya bisa ditulis oleh admin. Program meminta path absolut dan tidak mencari di `PATH`. `run` menolak `smartctl` yang bisa diubah pengguna biasa, sedangkan `once` tidak memeriksa izin filenya.
 
 ## Build
 
@@ -62,7 +63,7 @@ dir /a "C:\ProgramData\OptimusSentinel"
 
 Perintah pertama harus menampilkan hanya dua entri, untuk SYSTEM dan Administrators, dan tidak ada yang bertanda `(I)`. Perintah kedua (untuk Command Prompt; di PowerShell pakai `Get-ChildItem -Force`) harus menampilkan folder kosong.
 
-**Batasan:** program membuat folder yang belum ada, tetapi tidak mengatur atau memeriksa izinnya, dan tidak memperingatkan bila foldernya bisa ditulis pengguna biasa.
+**Batasan:** `run` membuat folder yang belum ada dengan izin yang benar dan menolak folder yang bisa diubah pengguna biasa. `once` membuat folder yang belum ada, tetapi tidak mengatur atau memeriksa izinnya, dan tidak memperingatkan bila foldernya bisa ditulis pengguna biasa.
 
 ## Pemakaian
 
@@ -92,7 +93,28 @@ Skor rendah tidak mengubah kode keluar. Drive standby yang belum pernah terbaca 
 
 Jangan jalankan `once` pada database milik service yang sedang berjalan (`sentinel.db` di folder datanya). Keduanya tidak saling menunggu, sehingga alert yang baru ditandai sudah dilihat bisa terbuka lagi dan diingatkan ulang. Pakai file database lain, seperti pada contoh di atas.
 
+### Pemantauan terus-menerus
+
+```
+dist\sentineld.exe run
+```
+
+Drive dibaca segera setelah mulai, lalu tiap interval (bawaan 15 menit), sampai dihentikan dengan Ctrl+C. Tanpa `--data <folder>`, folder datanya `C:\ProgramData\OptimusSentinel` di Windows dan `/var/lib/optimus-sentinel` di Linux. Isinya:
+
+| File | Isi |
+|---|---|
+| `config.json` | Pengaturan, bila sudah pernah disimpan. Perubahan `smartctl` dan `port` berlaku setelah dijalankan ulang; interval dan webhook yang diubah lewat API berlaku langsung. |
+| `sentinel.db` | Histori drive, alert, dan antrean pengiriman |
+| `api.token` | Token untuk API di `127.0.0.1`, port bawaan 47800 |
+| `sentineld.log` | Log. Setelah 5 MB diganti namanya menjadi `sentineld.log.1`, yang menimpa file lama. |
+
+Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), database tidak bisa dibuka, atau port sudah dipakai. Selama berhenti, tidak ada drive yang dipantau.
+
+Di Windows, rahasia webhook hanya bisa dibuka oleh akun yang menyimpannya. Bila `run` dijalankan dengan akun lain, alert tetap masuk antrean dan log menyebut bahwa URL serta rahasianya perlu diisi ulang.
+
 ### Webhook
+
+Bagian ini untuk `once`. Pada `run`, webhook diatur lewat API, dan alert yang gagal terkirim dicoba lagi sampai 7 hari.
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 
@@ -111,5 +133,5 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - Selama database tidak bisa ditulis, alert kritis yang belum tersimpan dikirim lagi pada setiap proses. Tanpa database, tren, suhu, dan drive yang hilang tidak bisa dinilai.
 - Drive yang hilang dari pemindaian dihitung gagal dibaca sampai alert-nya muncul (3 kali berturut-turut), lalu tetap ditampilkan sampai 7 hari sejak terakhir terlihat. Ini juga berlaku untuk drive USB yang sengaja dicabut.
 - Dua drive dengan model dan nomor seri sama dibedakan lewat WWN, atau lewat path bila WWN tidak ada. Pada kasus kedua, perubahan path dapat memulai histori baru.
-- Alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.
+- Pada `once`, alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.
 - Database tidak pernah dibersihkan otomatis.

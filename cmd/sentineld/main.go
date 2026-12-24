@@ -19,19 +19,26 @@ import (
 	"optimus-sentinel/internal/collector"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
+	"optimus-sentinel/internal/service"
 	"optimus-sentinel/internal/store"
 )
 
 const (
 	secretEnv = collector.SecretEnv
 
-	exitFailed = 1 // the run failed, found no drives, or a drive has an error
+	exitFailed = 1 // the run failed; for once also: no drives, or one has an error
 	exitUsage  = 2 // nothing was read
 )
 
 const usage = `Pemakaian:
+  sentineld run [--data <folder>]
   sentineld once --db <path> --smartctl <path absolut> [--webhook <url>]
 
+run memantau terus sampai dihentikan:
+  --data      folder data, berupa path absolut yang hanya bisa diubah admin;
+              tanpa opsi ini dipakai folder bawaan
+
+once membaca semua drive satu kali:
   --db        file database; foldernya dibuat bila belum ada
   --smartctl  path absolut ke program smartctl
   --webhook   URL tujuan alert; butuh rahasia di variabel ` + secretEnv + `
@@ -60,6 +67,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	switch args[0] {
 	case "once":
+	case "run":
+		return runService(ctx, args[1:], misuse, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -124,6 +133,31 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
 	}
 	return exitCode(reports, errors.Join(dbErr, err))
+}
+
+func runService(ctx context.Context, args []string, misuse func(string) int, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	data := fs.String("data", "", "")
+	given := false
+	err := fs.Parse(args)
+	fs.Visit(func(*flag.Flag) { given = true })
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, usage)
+		return 0
+	case err != nil:
+		return misuse("opsi tidak dikenal atau tidak punya nilai")
+	case fs.NArg() > 0:
+		return misuse("ada argumen berlebih")
+	case given && !filepath.IsAbs(*data): // an empty one must not mean the default
+		return misuse("--data harus berupa path absolut")
+	}
+	if err := service.Run(ctx, service.Options{DataDir: *data}); err != nil {
+		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
+		return exitFailed
+	}
+	return 0
 }
 
 func openStore(path string) (*store.Store, error) {
