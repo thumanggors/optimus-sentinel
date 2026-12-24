@@ -228,3 +228,10 @@ func TestPrintReports(t *testing.T) {
 		t.Errorf("empty scan: %q", out.String())
 	}
 }
+
+func TestUsageWarnsAboutTheServiceDatabase(t *testing.T) {
+	code, stdout, _ := exec(t, "", "help")
+	if code != 0 || !strings.Contains(stdout, "Jangan jalankan once pada database milik service") {
+		t.Errorf("code %d, usage %s", code, stdout)
+	}
+}

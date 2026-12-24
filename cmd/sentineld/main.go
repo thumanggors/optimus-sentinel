@@ -36,6 +36,9 @@ const usage = `Pemakaian:
   --smartctl  path absolut ke program smartctl
   --webhook   URL tujuan alert; butuh rahasia di variabel ` + secretEnv + `
 
+Jangan jalankan once pada database milik service yang sedang berjalan: alert
+yang baru ditandai sudah dilihat bisa terbuka lagi. Pakai file database lain.
+
 Jalankan sebagai Administrator (Windows) atau root (Linux).
 `
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -552,6 +554,7 @@ func TestSettings(t *testing.T) {
 		`{"interval_minutes": 0}`, `{"interval_minutes": 1441}`, `{"interval_minutes": null}`, `{"interval_minutes": "5"}`,
 		`{"smartctl": "/tmp/x"}`, `{"port": 1}`, `{"webhook_url": null}`, `{"webhook_secret": null}`,
 		`{"webhook_url": "` + hookURL + `"}`, `{"webhook_secret": "` + hookSecret + `"}`,
+		set("https://a.test/"+strings.Repeat("u", maxURL), hookSecret), set(hookURL, strings.Repeat("s", maxSecret+1)),
 		set(hookURL, ""), set(hookURL, " "), set("", hookSecret), set("http://example.test/"+hookSecret, hookSecret),
 		set("://"+hookSecret, hookSecret), "{\"webhook_url\": \"" + hookURL + "\", \"webhook_secret\": \"\xff" + hookSecret + "\"}",
 	} {
@@ -568,15 +571,23 @@ func TestSettings(t *testing.T) {
 	if u, s := e.webhook(); configured(v) != true || u != hookURL || s != hookSecret || e.changed != 1 {
 		t.Errorf("answer %v, stored %q %q, changed %d", v, u, s, e.changed)
 	}
-	// Other fields leave the webhook alone, and a new URL keeps the secret.
+	// Other fields leave the webhook alone, and the stored secret is never used
+	// for another URL.
 	e.call(200, "PUT", "/api/settings", `{"interval_minutes": 30}`)
-	e.call(200, "PUT", "/api/settings", `{"webhook_url": "https://other.test/"}`)
-	if u, s := e.webhook(); u != "https://other.test/" || s != hookSecret {
+	for _, u := range []string{"https://other.test/", hookURL} {
+		e.call(400, "PUT", "/api/settings", fmt.Sprintf(`{"webhook_url": %q}`, u))
+	}
+	if u, s := e.webhook(); u != hookURL || s != hookSecret {
 		t.Errorf("stored %q %q", u, s)
 	}
 	e.call(200, "PUT", "/api/settings", `{"webhook_secret": "new"}`)
-	if u, s := e.webhook(); u != "https://other.test/" || s != "new" {
+	if u, s := e.webhook(); u != hookURL || s != "new" {
 		t.Errorf("stored %q %q", u, s)
+	}
+	long, longSecret := "https://a.test/"+strings.Repeat("u", maxURL-15), strings.Repeat("s", maxSecret)
+	e.call(200, "PUT", "/api/settings", set(long, longSecret))
+	if u, s := e.webhook(); u != long || s != longSecret {
+		t.Error("values of the greatest length were not stored")
 	}
 	e.json("PUT", "/api/settings", set(hookURL, hookSecret))
 	body := e.call(200, "GET", "/api/settings", "").Body.String()
@@ -619,7 +630,7 @@ func TestSettingsWhenSecretsCannotBeOpened(t *testing.T) {
 		t.Errorf("webhook %v", hook)
 	}
 	before := e.configFile()
-	for _, body := range []string{`{"webhook_url": "https://other.test/"}`, `{"webhook_secret": "new"}`,
+	for _, body := range []string{`{"webhook_secret": "new"}`,
 		`{"interval_minutes": 20, "webhook_secret": "new"}`} {
 		e.call(409, "PUT", "/api/settings", body)
 	}
@@ -683,6 +694,80 @@ func TestDatabaseErrorIsNotShown(t *testing.T) {
 	w := e.call(500, "GET", "/api/drives", "")
 	if strings.Contains(w.Body.String(), "sql") || len(e.errs) != 1 {
 		t.Errorf("body %s, errors %v", w.Body, e.errs)
+	}
+}
+
+func TestHistoryRunsOneAtATime(t *testing.T) {
+	e := newEnv(t)
+	id := e.drive("a")
+	var running, most atomic.Int32
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	old := sampled
+	t.Cleanup(func() { sampled = old })
+	sampled = func(s *store.Store, ctx context.Context, id string, since, until time.Time, limit int) ([]model.Snapshot, error) {
+		most.Store(max(most.Load(), running.Add(1)))
+		defer running.Add(-1)
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return old(s, ctx, id, since, until, limit)
+	}
+	get := func(ctx context.Context) <-chan int {
+		r := request("GET", "/api/drives/"+id+"/history?range=all", "").WithContext(ctx)
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		code := make(chan int, 1)
+		go func() { code <- e.do(r).Code }()
+		return code
+	}
+
+	// A client that leaves ends its query and lets the next one in.
+	ctx, cancel := context.WithCancel(context.Background())
+	first := get(ctx)
+	<-entered
+	waiting, leave := context.WithCancel(context.Background())
+	second, third := get(waiting), get(context.Background())
+	leave()
+	if code := <-second; code != 503 {
+		t.Errorf("left while waiting: %d", code)
+	}
+	select {
+	case <-entered:
+		t.Error("two queries at once")
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	if code := <-first; code != 503 {
+		t.Errorf("left while reading: %d", code)
+	}
+	<-entered
+	close(release)
+	if code := <-third; code != 200 {
+		t.Errorf("third: %d", code)
+	}
+	if most.Load() != 1 || len(e.errs) != 0 {
+		t.Errorf("%d at once, errors %v", most.Load(), e.errs)
+	}
+}
+
+func TestTokenIsSharedAgainWhenItExists(t *testing.T) {
+	old := share
+	t.Cleanup(func() { share = old })
+	calls := 0
+	share = func(f *os.File, dir string) error { calls++; return old(f, dir) }
+	dir := t.TempDir()
+	for want := 1; want <= 2; want++ {
+		if _, err := EnsureToken(dir); err != nil || calls != want {
+			t.Errorf("shared %d times, want %d: %v", calls, want, err)
+		}
+	}
+	share = func(*os.File, string) error { return errors.New("refused") }
+	if _, err := EnsureToken(dir); err == nil {
+		t.Error("a token that cannot be shared was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, tokenFile)); err != nil {
+		t.Errorf("the existing token is gone: %v", err)
 	}
 }
 

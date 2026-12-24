@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -24,23 +25,24 @@ const (
 	sessionLife = 12 * time.Hour
 )
 
+// Replaced in tests.
+var share = shareWithGroup
+
 // EnsureToken returns the API token kept in dir, creating it the first time. An
-// existing file is never replaced, not even an invalid one.
+// existing file is never replaced, not even an invalid one, but it is shared
+// again, because the group of dir may have changed since.
 func EnsureToken(dir string) (string, error) {
 	path := filepath.Join(dir, tokenFile)
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err == nil {
-		token := strings.TrimSpace(string(data))
-		if raw, err := base64.RawURLEncoding.DecodeString(token); err != nil || len(raw) != 32 {
-			return "", fmt.Errorf("isi file token %q tidak valid, hapus file itu agar token baru dibuat", path)
-		}
-		return token, nil
+		defer f.Close()
+		return existingToken(f, dir)
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("token API tidak bisa dibaca: %w", err)
 	}
 
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("token API tidak bisa dibuat: %w", err)
 	}
@@ -50,11 +52,26 @@ func EnsureToken(dir string) (string, error) {
 		err = f.Sync()
 	}
 	if err == nil {
-		err = shareWithGroup(f, dir)
+		err = share(f, dir)
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(path) // a partial token would block every later start
 		return "", fmt.Errorf("token API tidak bisa disimpan: %w", err)
+	}
+	return token, nil
+}
+
+func existingToken(f *os.File, dir string) (string, error) {
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return "", fmt.Errorf("token API tidak bisa dibaca: %w", err)
+	}
+	token := strings.TrimSpace(string(data))
+	if raw, err := base64.RawURLEncoding.DecodeString(token); err != nil || len(raw) != 32 {
+		return "", fmt.Errorf("isi file token %q tidak valid, hapus file itu agar token baru dibuat", f.Name())
+	}
+	if err := share(f, dir); err != nil {
+		return "", fmt.Errorf("izin file token API tidak bisa diatur: %w", err)
 	}
 	return token, nil
 }

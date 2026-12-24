@@ -28,11 +28,16 @@ const (
 	defaultAlerts    = 100
 	maxAlerts        = 500
 	maxNotifications = 100
+	maxURL           = 2048 // bytes
+	maxSecret        = 512  // bytes
 	staleAfter       = 24 * time.Hour
 )
 
 // Replaced in tests.
-var seal, unseal = platform.Seal, platform.Unseal
+var (
+	seal, unseal = platform.Seal, platform.Unseal
+	sampled      = (*store.Store).Sampled
+)
 
 type Deps struct {
 	Store   *store.Store
@@ -53,6 +58,9 @@ type server struct {
 	Deps
 	guard    *guard
 	configMu sync.Mutex // held while config.json is read or written
+	// Holds a value while history is read. That can take long, and the database
+	// serves one query at a time, those of the monitoring included.
+	historySlot chan struct{}
 }
 
 // New returns the handler of the API. It checks the Host header, but binding to
@@ -61,7 +69,7 @@ func New(d Deps) http.Handler {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	s := &server{Deps: d, guard: newGuard(d.Token, d.Port, d.Now)}
+	s := &server{Deps: d, guard: newGuard(d.Token, d.Port, d.Now), historySlot: make(chan struct{}, 1)}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/drives", s.drives)
@@ -205,7 +213,20 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 		until = s.Now()
 		since = until.Add(-length)
 	}
-	snapshots, err := s.Store.Sampled(d.ID, since, until, maxPoints)
+	select {
+	case s.historySlot <- struct{}{}:
+	case <-r.Context().Done():
+		fail(w, http.StatusServiceUnavailable, stopped)
+		return
+	}
+	snapshots, err := func() ([]model.Snapshot, error) {
+		defer func() { <-s.historySlot }()
+		return sampled(s.Store, r.Context(), d.ID, since, until, maxPoints)
+	}()
+	if err != nil && r.Context().Err() != nil {
+		fail(w, http.StatusServiceUnavailable, stopped)
+		return
+	}
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -415,13 +436,19 @@ func checkWebhook(req settingsRequest, c config.Config) (status int, msg string)
 		return http.StatusBadRequest, "webhook_secret tidak bisa diisi bersama webhook_url kosong"
 	case url.set && url.value == "":
 		return 0, ""
+	case len(url.value) > maxURL:
+		return http.StatusBadRequest, "webhook_url maksimal 2048 byte"
+	case len(secret.value) > maxSecret:
+		return http.StatusBadRequest, "webhook_secret maksimal 512 byte"
 	case url.set && alert.ValidateURL(url.value) != nil:
 		return http.StatusBadRequest, "webhook_url harus berupa URL https yang valid (http hanya untuk localhost dan 127.0.0.1)"
 	case !url.set && len(c.WebhookURL) == 0:
 		return http.StatusBadRequest, "webhook_url wajib diisi"
-	case secret.set && strings.TrimSpace(secret.value) == "", !secret.set && len(c.WebhookSecret) == 0:
-		return http.StatusBadRequest, "webhook_secret wajib diisi bila webhook_url diisi"
-	case !url.set && !opens(c.WebhookURL), !secret.set && !opens(c.WebhookSecret):
+	// The stored secret is not used for a new URL: whoever may change the URL could
+	// otherwise have alerts signed with a secret they do not know.
+	case strings.TrimSpace(secret.value) == "":
+		return http.StatusBadRequest, "webhook_secret wajib diisi, juga setiap kali webhook_url diganti"
+	case !url.set && !opens(c.WebhookURL):
 		return http.StatusConflict, cannotOpen // half of the pair would stay useless
 	}
 	return 0, ""
@@ -474,6 +501,7 @@ func (s *server) openSession(w http.ResponseWriter, r *http.Request) {
 const (
 	tooLarge   = "isi permintaan melebihi 64 KiB"
 	noDrive    = "drive tidak ditemukan"
+	stopped    = "permintaan dihentikan sebelum selesai"
 	cannotOpen = "webhook tersimpan tetapi tidak bisa dibuka oleh akun service ini, isi ulang URL dan rahasianya bersama-sama"
 )
 

@@ -69,7 +69,7 @@ Perintah pertama harus menampilkan hanya dua entri, untuk SYSTEM dan Administrat
 Siapkan dulu [folder database](#folder-database). Di terminal Administrator (sesuaikan path `smartctl` dengan lokasi pemasangan):
 
 ```
-dist\sentineld.exe once --db C:\ProgramData\OptimusSentinel\sentinel.db --smartctl "C:\Program Files\smartmontools\bin\smartctl.exe"
+dist\sentineld.exe once --db C:\ProgramData\OptimusSentinel\once.db --smartctl "C:\Program Files\smartmontools\bin\smartctl.exe"
 ```
 
 | Opsi | Arti |
@@ -89,6 +89,8 @@ Untuk tiap drive, program menampilkan model, hasil pembacaan, status, skor atau 
 Bila database tidak bisa dibuka, drive tetap dibaca dan dinilai dari pembacaan saat itu saja, alert kritis tetap dikirim, dan kode keluarnya 1.
 
 Skor rendah tidak mengubah kode keluar. Drive standby yang belum pernah terbaca dilaporkan sebagai kesalahan, karena belum ada datanya.
+
+Jangan jalankan `once` pada database milik service yang sedang berjalan (`sentinel.db` di folder datanya). Keduanya tidak saling menunggu, sehingga alert yang baru ditandai sudah dilihat bisa terbuka lagi dan diingatkan ulang. Pakai file database lain, seperti pada contoh di atas.
 
 ### Webhook
 

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +75,7 @@ func TestSampledKeepsLastReadingPerBucket(t *testing.T) {
 		}
 		must(t, s.SaveSnapshot(sn, nil, nil))
 	}
-	got, err := s.Sampled(id, time.Time{}, time.Time{}, 10)
+	got, err := s.Sampled(context.Background(), id, time.Time{}, time.Time{}, 10)
 	must(t, err)
 	if len(got) != 10 {
 		t.Fatalf("%d points", len(got))
@@ -84,12 +86,12 @@ func TestSampledKeepsLastReadingPerBucket(t *testing.T) {
 		}
 	}
 
-	got, err = s.Sampled(id, t0.Add(10*time.Minute), t0.Add(12*time.Minute), 2000)
+	got, err = s.Sampled(context.Background(), id, t0.Add(10*time.Minute), t0.Add(12*time.Minute), 2000)
 	must(t, err)
 	if len(got) != 3 || *got[0].Metrics.TemperatureC != 10 {
 		t.Errorf("limited range: %+v", got)
 	}
-	if got, err = s.Sampled("none", time.Time{}, time.Time{}, 10); err != nil || len(got) != 0 {
+	if got, err = s.Sampled(context.Background(), "none", time.Time{}, time.Time{}, 10); err != nil || len(got) != 0 {
 		t.Errorf("unknown device: %v, %v", got, err)
 	}
 }
@@ -143,5 +145,41 @@ func TestAcknowledgeAlert(t *testing.T) {
 	}
 	if err := s.AcknowledgeAlert(a.ID + 1); !errors.Is(err, ErrAlertNotFound) {
 		t.Errorf("missing: %v", err)
+	}
+}
+
+func TestSampledStopsWithItsContext(t *testing.T) {
+	s := newStore(t)
+	id := device(t, s, "a")
+	must(t, s.SaveSnapshot(model.Snapshot{DeviceID: id, TakenAt: t0, Status: "ok"}, nil, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Sampled(ctx, id, time.Time{}, time.Time{}, 10); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	if got, err := s.Sampled(context.Background(), id, time.Time{}, time.Time{}, 10); err != nil || len(got) != 1 {
+		t.Errorf("afterwards: %v, %v", got, err)
+	}
+}
+
+// Without an index that is in the order of the ids, SQLite reads every row of the
+// device to find the last one.
+func TestLatestRowsAreFoundByIndex(t *testing.T) {
+	s := newStore(t)
+	for _, table := range []string{"snapshots", "assessments"} {
+		rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT * FROM `+table+` WHERE device_id = ? ORDER BY id DESC LIMIT 1`, "x")
+		must(t, err)
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			must(t, rows.Scan(&id, &parent, &unused, &detail))
+			plan = append(plan, detail)
+		}
+		must(t, rows.Err())
+		must(t, rows.Close())
+		if got := strings.Join(plan, "; "); !strings.Contains(got, table+"_device ") || strings.Contains(got, "TEMP B-TREE") {
+			t.Errorf("%s: %s", table, got)
+		}
 	}
 }

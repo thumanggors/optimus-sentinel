@@ -12,6 +12,19 @@ func TestTokenIsReadableByTheGroupOfTheFolder(t *testing.T) {
 	if _, err := EnsureToken(dir); err != nil {
 		t.Fatal(err)
 	}
+	checkShared(t, dir)
+	// The group may have been created, or its access lost, after the token.
+	if err := os.Chmod(filepath.Join(dir, tokenFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureToken(dir); err != nil {
+		t.Fatal(err)
+	}
+	checkShared(t, dir)
+}
+
+func checkShared(t *testing.T, dir string) {
+	t.Helper()
 	folder, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)

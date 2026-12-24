@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -120,9 +121,9 @@ func (s *Store) LatestSnapshots(deviceID string) (read, last *model.Snapshot, er
 // in the order of their time. The period is divided into limit equal parts, and
 // each gives its last successful reading, or its last snapshot if none was
 // successful. A zero since or until stands for the first or last snapshot.
-func (s *Store) Sampled(deviceID string, since, until time.Time, limit int) ([]model.Snapshot, error) {
+func (s *Store) Sampled(ctx context.Context, deviceID string, since, until time.Time, limit int) ([]model.Snapshot, error) {
 	var first, last sql.NullString
-	err := s.db.QueryRow(`SELECT min(taken_at), max(taken_at) FROM snapshots WHERE device_id = ?`, deviceID).
+	err := s.db.QueryRowContext(ctx, `SELECT min(taken_at), max(taken_at) FROM snapshots WHERE device_id = ?`, deviceID).
 		Scan(&first, &last)
 	if err != nil || !first.Valid {
 		return nil, err
@@ -139,7 +140,7 @@ func (s *Store) Sampled(deviceID string, since, until time.Time, limit int) ([]m
 	}
 	width := until.Sub(since)/time.Duration(limit) + 1
 
-	rows, err := s.db.Query(`SELECT `+snapshotColumns+` FROM snapshots
+	rows, err := s.db.QueryContext(ctx, `SELECT `+snapshotColumns+` FROM snapshots
 		WHERE device_id = ? AND taken_at BETWEEN ? AND ? ORDER BY taken_at, id`,
 		deviceID, formatTime(since), formatTime(until))
 	if err != nil {
