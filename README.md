@@ -6,7 +6,8 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`. Service, j
 
 ## Status pengujian
 
-- **Belum ada yang diuji di hardware nyata.** Semua tes memakai data sintetis dan collector palsu. Nilai yang tampil belum pernah dibandingkan dengan keluaran `smartctl` dari drive sungguhan.
+- Diuji satu kali pada 2026-12-24 di Windows 11 dengan smartmontools 7.5: satu NVMe internal (Intel) dan satu NVMe lewat USB (bridge Realtek). Keduanya terbaca, dan nilai utama di database cocok dengan keluaran `smartctl`.
+- **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, pemakaian berhari-hari, dan webhook ke server sungguhan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan.
 - Perintah izin folder di bagian [Folder database](#folder-database) ditulis dari dokumentasi `icacls` dan belum dijalankan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
