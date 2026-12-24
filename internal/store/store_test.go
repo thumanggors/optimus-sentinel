@@ -3,12 +3,15 @@ package store
 import (
 	"bytes"
 	"compress/gzip"
+	"database/sql"
+	"errors"
 	"io"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -213,12 +216,33 @@ func TestSaveSnapshotRejectsBadInput(t *testing.T) {
 		t.Error("zero time accepted")
 	}
 	// A failing attribute insert must take the snapshot with it.
-	attrs := []model.ATAAttribute{{ID: 5}, {ID: 5}}
-	if err := s.SaveSnapshot(model.Snapshot{DeviceID: id, TakenAt: t0, Status: "ok"}, attrs, nil); err == nil {
-		t.Error("duplicate attribute accepted")
+	_, err := s.db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON ata_attributes WHEN NEW.attr_id = 9
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	must(t, err)
+	attrs := []model.ATAAttribute{{ID: 5}, {ID: 9}}
+	if err := s.SaveSnapshot(model.Snapshot{DeviceID: id, TakenAt: t0, Status: "ok"}, attrs, []byte("{}")); err == nil {
+		t.Error("refused attribute accepted")
 	}
-	if n := count(t, s, `SELECT count(*) FROM snapshots`); n != 0 {
-		t.Errorf("snapshots = %d, want 0", n)
+	for _, table := range []string{"snapshots", "ata_attributes", "raw_readings"} {
+		if n := count(t, s, `SELECT count(*) FROM `+table); n != 0 {
+			t.Errorf("%s rows = %d, want 0", table, n)
+		}
+	}
+}
+
+func TestRepeatedAttributeIDKeepsBothRows(t *testing.T) {
+	s := newStore(t)
+	id := device(t, s, "a")
+	attrs := []model.ATAAttribute{{ID: 5, Name: "first", Raw: 1}, {ID: 5, Name: "second", Raw: 2}}
+	must(t, s.SaveSnapshot(model.Snapshot{DeviceID: id, TakenAt: t0, Status: "ok"}, attrs, nil))
+	if n := count(t, s, `SELECT count(*) FROM snapshots`); n != 1 {
+		t.Fatalf("snapshots = %d", n)
+	}
+	for seq, want := range attrs {
+		if n := count(t, s, `SELECT count(*) FROM ata_attributes WHERE seq = ? AND attr_id = 5 AND name = ? AND raw = ?`,
+			seq, want.Name, want.Raw); n != 1 {
+			t.Errorf("row %d: found %d", seq, n)
+		}
 	}
 }
 
@@ -488,6 +512,16 @@ func TestPragmas(t *testing.T) {
 	}
 }
 
+func TestWALRefusalIsAnError(t *testing.T) {
+	// An in-memory database stays in "memory" mode without reporting an error.
+	db, err := sql.Open("sqlite", ":memory:")
+	must(t, err)
+	defer db.Close()
+	if err := enableWAL(db); err == nil || !strings.Contains(err.Error(), "memory") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestMigrationBacksUpBeforeUpgrade(t *testing.T) {
 	// Spaces, quotes and URI metacharacters must reach SQLite unchanged.
 	dir := filepath.Join(t.TempDir(), "06. it's a #1 100% dir")
@@ -545,21 +579,59 @@ func TestBackupNeverOverwrites(t *testing.T) {
 	taken := path + ".bak-v1-20260310T083015Z"
 	must(t, os.WriteFile(taken, []byte("keep me"), 0o600))
 	must(t, os.WriteFile(taken+"-2", nil, 0o600)) // SQLite would fill an empty file
+	must(t, os.WriteFile(taken+"-3.partial", []byte("leftover"), 0o600))
 
 	s, err = openWithMigrations(path, migrations(t, second))
 	must(t, err)
 	must(t, s.Close())
 
-	for file, want := range map[string]string{taken: "keep me", taken + "-2": ""} {
+	for file, want := range map[string]string{taken: "keep me", taken + "-2": "", taken + "-3.partial": "leftover"} {
 		got, err := os.ReadFile(file)
 		must(t, err)
 		if string(got) != want {
 			t.Errorf("%s = %q, want %q", file, got, want)
 		}
 	}
-	if info, err := os.Stat(taken + "-3"); err != nil || info.Size() == 0 {
+	if info, err := os.Stat(taken + "-4"); err != nil || info.Size() == 0 {
 		t.Fatalf("no backup under the next free name: %v", err)
 	}
+	if _, err := os.Stat(taken + "-4.partial"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("successful backup left its partial name: %v", err)
+	}
+}
+
+func TestFailedBackupLeavesOnlyAPartialFile(t *testing.T) {
+	defer func(real func(*sql.DB, string) error) { now, vacuumInto = time.Now, real }(vacuumInto)
+	now = func() time.Time { return t0 }
+
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := openWithMigrations(path, migrations(t, nil))
+	must(t, err)
+	must(t, s.Close())
+
+	full := errors.New("disk full")
+	vacuumInto = func(_ *sql.DB, target string) error {
+		must(t, os.WriteFile(target, []byte("half"), 0o600))
+		return full
+	}
+	final := path + ".bak-v1-20260310T083015Z"
+	s, err = openWithMigrations(path, migrations(t, second))
+	if err == nil {
+		s.Close()
+		t.Fatal("migrated without a backup")
+	}
+	if !errors.Is(err, full) || !strings.Contains(err.Error(), final+".partial") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(final); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("partial backup carries the final name: %v", err)
+	}
+	if got, err := os.ReadFile(final + ".partial"); err != nil || string(got) != "half" {
+		t.Errorf("partial = %q, %v", got, err)
+	}
+	s, err = openWithMigrations(path, migrations(t, nil))
+	must(t, err) // still at version 1
+	must(t, s.Close())
 }
 
 func TestFailedMigrationLeavesDatabaseUnchanged(t *testing.T) {

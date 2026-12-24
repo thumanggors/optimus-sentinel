@@ -54,6 +54,7 @@ CREATE INDEX snapshots_device_time ON snapshots (device_id, taken_at);
 
 CREATE TABLE ata_attributes (
     snapshot_id INTEGER NOT NULL REFERENCES snapshots (id),
+    seq         INTEGER NOT NULL, -- position in the report; drives may repeat an ID
     attr_id     INTEGER NOT NULL,
     name        TEXT NOT NULL,
     value       INTEGER NOT NULL,
@@ -62,7 +63,7 @@ CREATE TABLE ata_attributes (
     raw         NOT NULL,
     when_failed TEXT NOT NULL,
     prefail     INTEGER NOT NULL,
-    PRIMARY KEY (snapshot_id, attr_id)
+    PRIMARY KEY (snapshot_id, seq)
 );
 
 CREATE TABLE raw_readings (

@@ -112,20 +112,56 @@ func apply(db *sql.DB, m migration) error {
 	return tx.Commit()
 }
 
-// backup copies the database next to itself, never over an existing file.
+// backup copies the database next to itself. The copy is written under a
+// ".partial" name and gets its backup name only once complete, so a failed one
+// cannot pass for a backup. No existing file is replaced or removed.
 func backup(db *sql.DB, path string, version int) error {
 	base := fmt.Sprintf("%s.bak-v%d-%s", path, version, now().UTC().Format("20060102T150405Z"))
-	target := base
-	for n := 2; ; n++ {
-		_, err := os.Lstat(target)
-		if errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-		if err != nil {
+	target, err := freeName(base)
+	if err != nil {
+		return err
+	}
+	partial := target + partialSuffix
+	if err := vacuumInto(db, partial); err != nil {
+		return fmt.Errorf("write %s: %w", partial, err)
+	}
+	// Checked again: the name may have been taken while the copy was written,
+	// and a rename would replace that file.
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+		if target, err = freeName(base); err != nil {
 			return err
 		}
-		target = fmt.Sprintf("%s-%d", base, n)
 	}
+	if err := os.Rename(partial, target); err != nil {
+		return fmt.Errorf("name the backup %s: %w", partial, err)
+	}
+	return nil
+}
+
+const partialSuffix = ".partial"
+
+var vacuumInto = func(db *sql.DB, target string) error {
 	_, err := db.Exec(`VACUUM INTO ?`, target)
 	return err
+}
+
+// freeName is base, or base with a number, such that neither it nor its partial
+// name exists.
+func freeName(base string) (string, error) {
+	name := base
+	for n := 2; ; n++ {
+		taken := false
+		for _, file := range []string{name, name + partialSuffix} {
+			switch _, err := os.Lstat(file); {
+			case err == nil:
+				taken = true
+			case !errors.Is(err, fs.ErrNotExist):
+				return "", err
+			}
+		}
+		if !taken {
+			return name, nil
+		}
+		name = fmt.Sprintf("%s-%d", base, n)
+	}
 }

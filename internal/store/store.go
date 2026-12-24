@@ -58,13 +58,26 @@ func openWithMigrations(path string, fsys fs.FS) (*Store, error) {
 	err = migrate(db, path, all)
 	if err == nil {
 		// Only now: switching to WAL writes to the file.
-		_, err = db.Exec(`PRAGMA journal_mode = WAL`)
+		err = enableWAL(db)
 	}
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	return &Store{db}, nil
+}
+
+// enableWAL switches to write-ahead logging. SQLite answers with the mode in
+// effect and reports no error when it keeps another one.
+func enableWAL(db *sql.DB) error {
+	var mode string
+	if err := db.QueryRow(`PRAGMA journal_mode = WAL`).Scan(&mode); err != nil {
+		return fmt.Errorf("enable WAL: %w", err)
+	}
+	if mode != "wal" {
+		return fmt.Errorf("enable WAL: journal mode stayed %q", mode)
+	}
+	return nil
 }
 
 // dsn is a SQLite URI, so that no character of the path is read as an option.
@@ -195,11 +208,11 @@ func (s *Store) SaveSnapshot(sn model.Snapshot, attrs []model.ATAAttribute, raw 
 	if err != nil {
 		return err
 	}
-	for _, a := range attrs {
+	for seq, a := range attrs {
 		if _, err := tx.Exec(`INSERT INTO ata_attributes
-				(snapshot_id, attr_id, name, value, worst, thresh, raw, when_failed, prefail)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, a.ID, a.Name, a.Value, a.Worst, a.Thresh, nullUint(&a.Raw), a.WhenFailed, a.Prefail); err != nil {
+				(snapshot_id, seq, attr_id, name, value, worst, thresh, raw, when_failed, prefail)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, seq, a.ID, a.Name, a.Value, a.Worst, a.Thresh, nullUint(&a.Raw), a.WhenFailed, a.Prefail); err != nil {
 			return fmt.Errorf("save attribute %d: %w", a.ID, err)
 		}
 	}
