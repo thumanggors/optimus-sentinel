@@ -22,6 +22,8 @@ func TestMain(m *testing.M) {
 	case "exit":
 		fmt.Print("data")
 		os.Exit(4)
+	case "env":
+		fmt.Print(strings.Join(os.Environ(), "\n"))
 	case "fail":
 		fmt.Fprint(os.Stderr, "helper: permission denied")
 		os.Exit(2)
@@ -85,5 +87,17 @@ func TestDefaultRunnerStderrReachesError(t *testing.T) {
 	_, err = c.Read(context.Background(), sda)
 	if err == nil || !strings.Contains(err.Error(), "helper: permission denied") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWebhookSecretIsKeptFromSmartctl(t *testing.T) {
+	t.Setenv("SENTINEL_WEBHOOK_SECRET", "s3cret-value")
+	out, _, err := execRunner(context.Background(), helper(t, "env"))
+	must(t, err)
+	if strings.Contains(string(out), "s3cret-value") {
+		t.Error("the child process got the webhook secret")
+	}
+	if !strings.Contains(string(out), helperEnv+"=env") {
+		t.Error("the rest of the environment is missing")
 	}
 }

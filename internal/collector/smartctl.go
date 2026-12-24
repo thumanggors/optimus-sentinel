@@ -6,13 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
+
+// SecretEnv holds the webhook secret. It is not passed on to smartctl.
+const SecretEnv = "SENTINEL_WEBHOOK_SECRET"
 
 const (
 	callTimeout = 30 * time.Second
@@ -231,6 +236,10 @@ func messages(out []byte) string {
 func execRunner(ctx context.Context, path string, args ...string) ([]byte, int, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = pipeWait
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(name, SecretEnv) // Windows ignores case
+	})
 	cmd.Stderr = stderrOf(ctx)
 	out, err := cmd.Output()
 	if ctxErr := ctx.Err(); ctxErr != nil {
