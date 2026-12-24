@@ -53,6 +53,15 @@ go run ./internal/devserver
 
 Perintah itu menampilkan URL untuk dibuka di browser. Datanya disimpan di folder sementara, yang dihapus saat dihentikan dengan `q` lalu Enter, atau Ctrl+C. `--empty` memulai tanpa drive, `--port` memilih port.
 
+Tes dashboard:
+
+```
+npm --prefix web test
+npm --prefix web run e2e
+```
+
+`e2e` membuat build sendiri, menjalankan devserver di port bebas, dan memakai Microsoft Edge yang sudah terpasang.
+
 ## Folder data
 
 `install` dan `run` membuat folder datanya sendiri, jadi izinnya tidak perlu diatur dengan tangan. Di Windows foldernya `C:\ProgramData\OptimusSentinel`, dan izin untuk SYSTEM dan Administrators saja dipasang pada saat folder dibuat. Pengguna biasa tidak bisa menaruh atau mengubah file di sana.

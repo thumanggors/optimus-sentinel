@@ -1,0 +1,621 @@
+/* Colours and character: DESIGN.md. src/theme.test.ts checks every contrast. */
+:root {
+  --bg: #0f172a;
+  --panel: #131b2e;
+  --side: #111827;
+  --card: #1e293b;
+  --line: #334155; /* only separates */
+  --edge: #64748b; /* of controls */
+  --text: #f8fafc;
+  --dim: #94a3b8;
+  --cyan: #06b6d4; /* what can be used, and where one is */
+  --green: #10b981;
+  --amber: #f59e0b; /* only a temperature above the limit of its drive */
+  --red: #f87171;
+  --glow-cyan: rgb(6 182 212 / 0.35);
+
+  /* DIN letters as on measuring instruments. Part of Windows, nothing is loaded. */
+  --display: Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Sizes are in rem, so that everything grows with the text size of the reader. */
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 0.9375rem/1.45 var(--body);
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+
+ul {
+  list-style: none;
+}
+
+h1 {
+  font: 600 1.75rem/1.2 var(--display);
+}
+
+h2 {
+  font: 600 1rem/1.3 var(--display);
+}
+
+h3 {
+  font: 600 1rem/1.3 var(--body);
+}
+
+small {
+  font-size: 0.8125rem;
+  color: var(--dim);
+}
+
+a {
+  color: var(--cyan);
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+button {
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  font: 600 0.9375rem/1.2 var(--body);
+  cursor: pointer;
+  transition: border-color 120ms;
+}
+
+button:hover {
+  border-color: var(--cyan);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.na {
+  color: var(--dim);
+  font-size: 0.875rem;
+}
+
+.hot {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+/* Icons and status */
+
+.icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.icon.status-no_issues {
+  stroke: var(--green);
+}
+
+.icon.status-attention {
+  stroke: var(--text);
+}
+
+.icon.status-elevated_risk {
+  stroke: var(--red);
+}
+
+.icon.status-critical .filled {
+  fill: var(--red);
+  stroke: none;
+}
+
+.icon.status-critical .cut {
+  stroke: var(--bg);
+}
+
+.icon.status-unknown {
+  stroke: var(--dim);
+}
+
+.tag {
+  padding: 0 0.375rem;
+  border: 1px dashed var(--edge);
+  border-radius: 2px;
+  font-size: 0.8125rem;
+}
+
+/* Frame */
+
+.app {
+  display: grid;
+  grid-template-columns: 14.5rem minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+main {
+  padding: 1.5rem 2rem 2rem;
+  max-width: 88rem;
+}
+
+main:focus-visible {
+  outline-offset: -4px;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: 1.5rem 0.75rem;
+  background: var(--side);
+  border-right: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 0.75rem;
+}
+
+.brand .dim {
+  font-size: 0.8125rem;
+}
+
+.brand-name {
+  font: 600 0.9375rem/1.2 var(--display);
+}
+
+.shield {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  fill: none;
+  stroke: var(--cyan);
+  stroke-width: 1.75;
+}
+
+nav ul {
+  display: grid;
+  gap: 0.25rem;
+}
+
+nav a {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--dim);
+  text-decoration: none;
+  transition: color 120ms;
+}
+
+nav a:hover {
+  color: var(--text);
+}
+
+nav a[aria-current] {
+  background: var(--card);
+  border-color: var(--cyan);
+  box-shadow: 0 0 0.75rem var(--glow-cyan);
+  color: var(--text);
+  font-weight: 600;
+}
+
+nav a[aria-current] .icon {
+  stroke: var(--cyan);
+}
+
+.last-read {
+  margin-top: auto;
+  padding: 0.75rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+
+.late {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+/* States */
+
+.state {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  max-width: 36rem;
+  padding: 2rem 0;
+}
+
+.state > p:first-child {
+  font-size: 1.125rem;
+}
+
+.notice {
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}
+
+/* Overview */
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 1.125rem;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 1.375rem;
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 120ms;
+}
+
+.pill:hover {
+  border-color: var(--cyan);
+}
+
+.overview-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem 2.5rem;
+  margin-bottom: 1.5rem;
+}
+
+.lowest {
+  flex: 1 1 min(17rem, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  text-align: center;
+}
+
+.lowest h2 {
+  align-self: stretch;
+  text-align: left;
+}
+
+.lowest-name {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.unscored {
+  margin-top: 0.5rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--line);
+}
+
+.gauge {
+  position: relative;
+  width: min(18rem, 100%);
+}
+
+.gauge svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.gauge path {
+  fill: none;
+}
+
+.gauge .track {
+  stroke: var(--line);
+  stroke-width: 9;
+}
+
+.gauge .value {
+  stroke: var(--dim);
+  stroke-width: 9;
+}
+
+.gauge .value.status-no_issues {
+  stroke: var(--green);
+  filter: drop-shadow(0 0 5px var(--green));
+}
+
+.gauge .value.status-attention {
+  stroke: var(--text);
+}
+
+.gauge .value.status-elevated_risk,
+.gauge .value.status-critical {
+  stroke: var(--red);
+  filter: drop-shadow(0 0 5px var(--red));
+}
+
+.gauge .limit {
+  stroke: var(--dim);
+  stroke-width: 1.5;
+}
+
+.gauge text {
+  fill: var(--dim);
+  font: 400 9px var(--display);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* On the centre of the dial, which is open at the bottom */
+.gauge-score,
+.gauge-none {
+  position: absolute;
+  top: 60%;
+  left: 0;
+  right: 0;
+  display: grid;
+  justify-items: center;
+  transform: translateY(-50%);
+}
+
+.gauge-score strong {
+  font: 600 5rem/1 var(--display);
+  font-variant-numeric: tabular-nums;
+}
+
+.gauge-score span {
+  color: var(--dim);
+}
+
+.gauge-none {
+  padding: 0 25%;
+  font: 600 1.375rem/1.2 var(--display);
+}
+
+.drives {
+  flex: 999 1 min(32rem, 100%);
+  min-width: 0;
+}
+
+.drives ul {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  transition: border-color 120ms;
+}
+
+.card:hover {
+  border-color: var(--cyan);
+}
+
+.card-head {
+  flex: 1 1 min(15rem, 100%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.75rem;
+}
+
+.card-name {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.75rem;
+}
+
+.card h3 a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+/* The whole card opens the drive. */
+.card h3 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+}
+
+.card h3 a:focus-visible {
+  outline: none; /* the card has it instead */
+}
+
+.card h3 a:focus-visible::after {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.card-values {
+  flex: 0 1 21rem;
+  display: grid;
+  grid-template-columns: 6fr 7fr 7fr;
+  gap: 0.75rem;
+}
+
+.card-values > div {
+  min-width: 0;
+}
+
+dt {
+  color: var(--dim);
+  font-size: 0.8125rem;
+}
+
+.card-values dd {
+  line-height: 1.3;
+}
+
+.card-values small {
+  display: block;
+}
+
+.score {
+  font: 600 1.25rem/1.1 var(--display);
+}
+
+.panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: 1rem;
+}
+
+.panel {
+  padding: 1rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.panel dl {
+  margin-top: 0.5rem;
+}
+
+.panel dl > div {
+  display: flex;
+  gap: 1rem;
+  padding: 0.375rem 0;
+}
+
+.panel dl > div + div {
+  border-top: 1px solid var(--line);
+}
+
+.panel dt {
+  flex: 1 1 45%;
+  min-width: 0;
+}
+
+.panel dd {
+  flex: 1 1 55%;
+  min-width: 0;
+  text-align: right;
+}
+
+.panel dd small {
+  display: block;
+}
+
+/* Narrow windows, and wide ones at 200% zoom */
+@media (max-width: 52rem) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+
+  main {
+    padding: 1.25rem 1rem 2rem;
+  }
+
+  .sidebar {
+    position: static;
+    height: auto;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 0.75rem 1rem;
+    padding: 0.75rem 1rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .brand {
+    padding: 0;
+  }
+
+  nav {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  nav ul {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  nav li {
+    flex: 1 1 auto;
+  }
+
+  nav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.25rem;
+    padding: 0.375rem 0.5rem;
+    font-size: 0.875rem;
+  }
+
+  .last-read {
+    flex: 1 1 10rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

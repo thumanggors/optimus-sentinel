@@ -5,7 +5,8 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "react": "19.3.1",
