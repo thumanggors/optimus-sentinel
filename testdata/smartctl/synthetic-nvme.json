@@ -1,0 +1,33 @@
+{
+  "device": {
+    "name": "/dev/nvme0",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "model_name": "SYNTHETIC NVME",
+  "serial_number": "SYN0001",
+  "firmware_version": "SYNFW1",
+  "user_capacity": {
+    "bytes": 1000204886016
+  },
+  "smart_status": {
+    "passed": true
+  },
+  "temperature": {
+    "current": 41
+  },
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0,
+    "temperature": 41,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 3,
+    "data_units_read": 2000,
+    "data_units_written": 1000,
+    "power_cycles": 120,
+    "power_on_hours": 3500,
+    "unsafe_shutdowns": 7,
+    "media_errors": 0,
+    "num_err_log_entries": 2
+  }
+}

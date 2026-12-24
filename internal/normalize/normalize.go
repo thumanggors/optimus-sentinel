@@ -1,0 +1,95 @@
+// Package normalize turns `smartctl --json -a` output into model types.
+// A value that is absent, malformed or out of range stays nil.
+package normalize
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"optimus-sentinel/internal/model"
+)
+
+// Result is what one smartctl report says about one drive.
+type Result struct {
+	Device     model.Device
+	Metrics    model.Metrics
+	Attributes []model.ATAAttribute
+}
+
+// report holds the smartctl keys that are read. Numbers are json.Number so that
+// a counter too large for its type does not fail the whole report.
+type report struct {
+	Device struct {
+		Protocol string `json:"protocol"`
+	} `json:"device"`
+	ModelName    string `json:"model_name"`
+	SerialNumber string `json:"serial_number"`
+	Firmware     string `json:"firmware_version"`
+	UserCapacity struct {
+		Bytes json.Number `json:"bytes"`
+	} `json:"user_capacity"`
+	SmartStatus struct {
+		Passed *bool `json:"passed"`
+	} `json:"smart_status"`
+	Temperature struct {
+		Current json.Number `json:"current"`
+	} `json:"temperature"`
+
+	NVMeThresholds nvmeThresholds `json:"nvme_composite_temperature_threshold"`
+	NVMeHealth     nvmeHealth     `json:"nvme_smart_health_information_log"`
+}
+
+// Parse reads one smartctl JSON report. For a protocol without its own branch,
+// only the fields common to all protocols are filled.
+func Parse(raw []byte) (Result, error) {
+	var rep report
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return Result{}, fmt.Errorf("parse smartctl JSON: %w", err)
+	}
+
+	res := Result{
+		Device: model.Device{
+			Model:         rep.ModelName,
+			Serial:        rep.SerialNumber,
+			Firmware:      rep.Firmware,
+			Protocol:      model.Protocol(rep.Device.Protocol),
+			Kind:          "unknown",
+			CapacityBytes: counter(rep.UserCapacity.Bytes),
+		},
+		Metrics: model.Metrics{
+			SmartPassed:  rep.SmartStatus.Passed,
+			TemperatureC: integer(rep.Temperature.Current),
+		},
+	}
+	switch res.Device.Protocol {
+	case "NVMe":
+		parseNVMe(&rep, &res)
+	}
+	return res, nil
+}
+
+func counter(n json.Number) *uint64 {
+	v, err := strconv.ParseUint(n.String(), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &v
+}
+
+func integer(n json.Number) *int {
+	v, err := strconv.Atoi(n.String())
+	if err != nil {
+		return nil
+	}
+	return &v
+}
+
+// byteValue reads a number that must fit in one byte.
+func byteValue(n json.Number) *uint8 {
+	v, err := strconv.ParseUint(n.String(), 10, 8)
+	if err != nil {
+		return nil
+	}
+	return model.Ptr(uint8(v))
+}
