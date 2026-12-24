@@ -19,6 +19,7 @@ import (
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
+	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
 )
 
@@ -114,15 +115,50 @@ func (e *env) alert(id, rule string, sev alert.Severity, state alert.State) aler
 	return a
 }
 
-// session exchanges a code for the session cookie.
-func (e *env) session() *http.Cookie {
+// hello returns a nonce of the client and the server's answer to it.
+func (e *env) hello() (client, server string) {
 	e.t.Helper()
-	w := e.do(request("GET", "/session?code="+e.code(), ""))
-	if c := w.Result().Cookies(); w.Code == http.StatusSeeOther && len(c) == 1 {
-		return c[0]
+	client = session.Random()
+	w := e.do(request("POST", "/api/session/hello", fmt.Sprintf(`{"nonce": %q}`, client)))
+	var v struct{ Nonce, Proof string }
+	e.must(json.Unmarshal(w.Body.Bytes(), &v))
+	if w.Code != 200 || !session.Valid(v.Nonce) || v.Proof != session.Proof(testToken, session.Server, 47800, client, v.Nonce) {
+		e.t.Fatalf("hello: %d %s", w.Code, w.Body)
 	}
-	e.t.Fatalf("no session: %d %s", w.Code, w.Body)
-	return nil
+	return client, v.Nonce
+}
+
+// open asks for a session.
+func (e *env) open(body string) *httptest.ResponseRecorder {
+	return e.do(request("POST", "/api/session", body))
+}
+
+func proofBody(client, server string) string {
+	return fmt.Sprintf(`{"nonce": %q, "proof": %q}`, server, session.Proof(testToken, session.Client, 47800, client, server))
+}
+
+func codeBody(code string) string { return fmt.Sprintf(`{"code": %q}`, code) }
+
+// key returns the key of the session that body opens.
+func (e *env) key(body string) string {
+	e.t.Helper()
+	w := e.open(body)
+	var v struct {
+		Session string
+		Expires int `json:"expires_in_seconds"`
+	}
+	e.must(json.Unmarshal(w.Body.Bytes(), &v))
+	if w.Code != 200 || !session.Valid(v.Session) || v.Expires != 43200 {
+		e.t.Fatalf("no session: %d %s", w.Code, w.Body)
+	}
+	return v.Session
+}
+
+// with sends a request without a body that carries key.
+func (e *env) with(key, method, target string) *httptest.ResponseRecorder {
+	r := request(method, target, "")
+	r.Header.Set("Authorization", "Bearer "+key)
+	return e.do(r)
 }
 
 func (e *env) code() string {
@@ -133,46 +169,51 @@ func (e *env) code() string {
 func TestAuthentication(t *testing.T) {
 	e := newEnv(t)
 	id := e.drive("a")
-	cookie := e.session()
+	proven, fromCode := "Bearer "+e.key(proofBody(e.hello())), "Bearer "+e.key(codeBody(e.code()))
 	rating := "/api/drives/" + id + "/rating"
 	const body = `{"rating_tbw_bytes": 5}`
 	bearer := "Bearer " + testToken
 	for _, tc := range []struct {
 		name, method, target, host, origin, auth string
-		cookie                                   bool
 		want                                     int
 	}{
-		{"no credentials", "GET", "/api/drives", testHost, "", "", false, 401},
-		{"unknown path", "GET", "/api/nothing", testHost, "", "", false, 401},
-		{"root", "GET", "/", testHost, "", "", false, 401},
-		{"wrong token", "GET", "/api/drives", testHost, "", "Bearer wrong", false, 401},
-		{"empty token", "GET", "/api/drives", testHost, "", "Bearer ", false, 401},
-		{"other scheme", "GET", "/api/drives", testHost, "", "Basic " + testToken, false, 401},
-		{"token in the URL", "GET", "/api/drives?token=" + testToken, testHost, "", "", false, 401},
-		{"wrong token with a cookie", "GET", "/api/drives", testHost, "", "Bearer wrong", true, 401},
-		{"token", "GET", "/api/drives", testHost, "", bearer, false, 200},
-		{"token, localhost", "GET", "/api/drives", "localhost:47800", "", bearer, false, 200},
-		{"token, own origin", "GET", "/api/drives", testHost, testOrigin, bearer, false, 200},
-		{"cookie", "GET", "/api/drives", testHost, "", "", true, 200},
+		{"no credentials", "GET", "/api/drives", testHost, "", "", 401},
+		{"unknown path", "GET", "/api/nothing", testHost, "", "", 401},
+		{"root", "GET", "/", testHost, "", "", 401},
+		{"wrong token", "GET", "/api/drives", testHost, "", "Bearer wrong", 401},
+		{"empty token", "GET", "/api/drives", testHost, "", "Bearer ", 401},
+		{"other scheme", "GET", "/api/drives", testHost, "", "Basic " + testToken, 401},
+		{"token in the URL", "GET", "/api/drives?token=" + testToken, testHost, "", "", 401},
+		{"token", "GET", "/api/drives", testHost, "", bearer, 200},
+		{"token, localhost", "GET", "/api/drives", "localhost:47800", "", bearer, 200},
+		{"token, own origin", "GET", "/api/drives", testHost, testOrigin, bearer, 200},
+		{"session from a proof", "GET", "/api/drives", testHost, "", proven, 200},
+		{"session from a code", "GET", "/api/drives", testHost, "", fromCode, 200},
 
-		{"rebound host", "GET", "/api/drives", "evil.test", "", bearer, false, 403},
-		{"rebound host with port", "GET", "/api/drives", "evil.test:47800", "", bearer, false, 403},
-		{"host without port", "GET", "/api/drives", "127.0.0.1", "", bearer, false, 403},
-		{"other port", "GET", "/api/drives", "127.0.0.1:80", "", bearer, false, 403},
-		{"empty host", "GET", "/api/drives", "", "", bearer, false, 403},
-		{"foreign origin", "GET", "/api/drives", testHost, "http://evil.test", bearer, false, 403},
-		{"null origin", "GET", "/api/drives", testHost, "null", bearer, false, 403},
-		{"origin on another port", "GET", "/api/drives", testHost, "http://127.0.0.1:3000", "", true, 403},
-		{"https origin", "GET", "/api/drives", testHost, "https://" + testHost, bearer, false, 403},
-		{"origin is the other local name", "GET", "/api/drives", testHost, "http://localhost:47800", bearer, false, 403},
-		{"preflight", "OPTIONS", rating, testHost, "http://evil.test", "", false, 403},
+		{"rebound host", "GET", "/api/drives", "evil.test", "", bearer, 403},
+		{"rebound host with port", "GET", "/api/drives", "evil.test:47800", "", bearer, 403},
+		{"host without port", "GET", "/api/drives", "127.0.0.1", "", bearer, 403},
+		{"other port", "GET", "/api/drives", "127.0.0.1:80", "", bearer, 403},
+		{"empty host", "GET", "/api/drives", "", "", bearer, 403},
+		{"foreign origin", "GET", "/api/drives", testHost, "http://evil.test", bearer, 403},
+		{"null origin", "GET", "/api/drives", testHost, "null", bearer, 403},
+		{"origin on another port", "GET", "/api/drives", testHost, "http://127.0.0.1:3000", fromCode, 403},
+		{"https origin", "GET", "/api/drives", testHost, "https://" + testHost, bearer, 403},
+		{"origin is the other local name", "GET", "/api/drives", testHost, "http://localhost:47800", bearer, 403},
+		{"preflight", "OPTIONS", rating, testHost, "http://evil.test", "", 403},
 
-		{"write with token", "PUT", rating, testHost, "", bearer, false, 200},
-		{"write with cookie and origin", "PUT", rating, testHost, testOrigin, "", true, 200},
-		{"write with cookie, no origin", "PUT", rating, testHost, "", "", true, 403},
-		{"write with cookie, foreign origin", "PUT", rating, testHost, "http://evil.test", "", true, 403},
-		{"ack with cookie, no origin", "POST", "/api/alerts/1/ack", testHost, "", "", true, 403},
-		{"new code with cookie", "POST", "/api/session/code", testHost, testOrigin, "", true, 403},
+		{"write with token", "PUT", rating, testHost, "", bearer, 200},
+		{"write with session and origin", "PUT", rating, testHost, testOrigin, fromCode, 200},
+		{"write with session, no origin", "PUT", rating, testHost, "", fromCode, 200},
+		{"write with session, foreign origin", "PUT", rating, testHost, "http://evil.test", fromCode, 403},
+		{"new code with a session from a proof", "POST", "/api/session/code", testHost, "", proven, 200},
+		{"new code with a session from a code", "POST", "/api/session/code", testHost, testOrigin, fromCode, 403},
+		{"old session address", "GET", "/session?code=" + e.code(), testHost, "", "", 401},
+		{"hello, rebound host", "POST", "/api/session/hello", "evil.test", "", "", 403},
+		{"hello, foreign origin", "POST", "/api/session/hello", testHost, "http://evil.test", "", 403},
+		{"session, rebound host", "POST", "/api/session", "evil.test", "", "", 403},
+		{"session, foreign origin", "POST", "/api/session", testHost, "http://evil.test", "", 403},
+		{"session with another method", "GET", "/api/session", testHost, "", "", 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := request(tc.method, tc.target, body)
@@ -183,16 +224,13 @@ func TestAuthentication(t *testing.T) {
 			if tc.auth != "" {
 				r.Header.Set("Authorization", tc.auth)
 			}
-			if tc.cookie {
-				r.AddCookie(cookie)
-			}
 			w := e.do(r)
 			if w.Code != tc.want {
 				t.Errorf("status %d, want %d: %s", w.Code, tc.want, w.Body)
 			}
 			for name := range w.Header() {
-				if strings.HasPrefix(name, "Access-Control-") {
-					t.Errorf("CORS header %s", name)
+				if strings.HasPrefix(name, "Access-Control-") || name == "Set-Cookie" {
+					t.Errorf("header %s", name)
 				}
 			}
 			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
@@ -228,61 +266,150 @@ func TestEmptyTokenAuthenticatesNobody(t *testing.T) {
 			t.Errorf("%q: status %d", auth, w.Code)
 		}
 	}
+	// Anyone can compute a proof with an empty token.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, request("POST", "/api/session/hello", fmt.Sprintf(`{"nonce": %q}`, session.Random())))
+	if w.Code != 401 {
+		t.Errorf("hello: status %d", w.Code)
+	}
 }
 
-func TestSessionCode(t *testing.T) {
+func TestSessionFromProof(t *testing.T) {
 	e := newEnv(t)
-	redeem := func(code string) *httptest.ResponseRecorder {
-		return e.do(request("GET", "/session?code="+code, ""))
+	client, server := e.hello()
+	key := e.key(proofBody(client, server))
+	if w := e.with(key, "GET", "/api/drives"); w.Code != 200 {
+		t.Errorf("session: %d", w.Code)
 	}
+	if w := e.open(proofBody(client, server)); w.Code != 401 {
+		t.Errorf("nonce used twice: %d", w.Code)
+	}
+
+	client, server = e.hello()
+	reflected := fmt.Sprintf(`{"nonce": %q, "proof": %q}`, server, session.Proof(testToken, session.Server, 47800, client, server))
+	if w := e.open(reflected); w.Code != 401 {
+		t.Errorf("the server's own proof: %d", w.Code)
+	}
+	if w := e.open(proofBody(client, server)); w.Code != 401 {
+		t.Errorf("nonce after a wrong proof: %d", w.Code)
+	}
+
+	client, server = e.hello()
+	if w := e.open(proofBody(client, session.Random())); w.Code != 401 {
+		t.Errorf("unknown nonce: %d", w.Code)
+	}
+	if w := e.open(proofBody(session.Random(), server)); w.Code != 401 {
+		t.Errorf("nonce of another client: %d", w.Code)
+	}
+}
+
+func TestNonceExpires(t *testing.T) {
+	e := newEnv(t)
+	inTimeC, inTimeS := e.hello()
+	lateC, lateS := e.hello()
+	e.now = e.now.Add(59 * time.Second)
+	e.key(proofBody(inTimeC, inTimeS))
+	e.now = e.now.Add(2 * time.Second)
+	if w := e.open(proofBody(lateC, lateS)); w.Code != 401 {
+		t.Errorf("after 61 s: %d", w.Code)
+	}
+}
+
+func TestOldestNonceIsDropped(t *testing.T) {
+	e := newEnv(t)
+	firstC, firstS := e.hello()
+	secondC, secondS := e.hello()
+	for range 63 {
+		e.hello()
+	}
+	if w := e.open(proofBody(firstC, firstS)); w.Code != 401 {
+		t.Errorf("first of 65: %d", w.Code)
+	}
+	e.key(proofBody(secondC, secondS))
+}
+
+func TestSessionFromCode(t *testing.T) {
+	e := newEnv(t)
 	code := e.code()
-	w := redeem(code)
-	cookies := w.Result().Cookies()
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || len(cookies) != 1 {
-		t.Fatalf("status %d, headers %v", w.Code, w.Header())
+	key := e.key(codeBody(code))
+	if key == code || key == testToken {
+		t.Error("the session key is not new")
 	}
-	c := cookies[0]
-	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" ||
-		strings.Contains(c.Value, code) || strings.Contains(c.Value, testToken) {
-		t.Errorf("cookie %+v", c)
-	}
-	if w := redeem(code); w.Code != 401 || len(w.Result().Cookies()) != 0 {
-		t.Errorf("second use: %d", w.Code)
-	}
-	for _, bad := range []string{"", "x", testToken} {
-		if w := redeem(bad); w.Code != 401 {
+	for _, bad := range []string{code, "", "x", testToken, key} {
+		if w := e.open(codeBody(bad)); w.Code != 401 {
 			t.Errorf("code %q: %d", bad, w.Code)
 		}
 	}
-
 	late, inTime := e.code(), e.code()
 	e.now = e.now.Add(59 * time.Second)
-	if w := redeem(inTime); w.Code != http.StatusSeeOther {
-		t.Errorf("after 59 s: %d", w.Code)
-	}
+	e.key(codeBody(inTime))
 	e.now = e.now.Add(time.Second)
-	if w := redeem(late); w.Code != 401 {
+	if w := e.open(codeBody(late)); w.Code != 401 {
 		t.Errorf("after 60 s: %d", w.Code)
 	}
+}
 
-	// Another program on this host may have set a cookie of the same name.
-	get := func() int {
+func TestSessionLastsTwelveHours(t *testing.T) {
+	e := newEnv(t)
+	for _, key := range []string{e.key(proofBody(e.hello())), e.key(codeBody(e.code()))} {
+		start := e.now
+		e.now = start.Add(12*time.Hour - time.Second)
+		if w := e.with(key, "GET", "/api/drives"); w.Code != 200 {
+			t.Errorf("before the end: %d", w.Code)
+		}
+		e.now = start.Add(12 * time.Hour) // the use just before does not extend it
+		if w := e.with(key, "GET", "/api/drives"); w.Code != 401 {
+			t.Errorf("after 12 hours: %d", w.Code)
+		}
+		e.now = start
+	}
+}
+
+func TestCookieIsIgnored(t *testing.T) {
+	e := newEnv(t)
+	for _, value := range []string{e.key(proofBody(e.hello())), testToken} {
 		r := request("GET", "/api/drives", "")
-		r.AddCookie(&http.Cookie{Name: c.Name, Value: "other"})
-		r.AddCookie(c)
-		return e.do(r).Code
+		r.Header.Set("Origin", testOrigin)
+		r.AddCookie(&http.Cookie{Name: "sentinel_session", Value: value})
+		if w := e.do(r); w.Code != 401 {
+			t.Errorf("status %d", w.Code)
+		}
 	}
-	if got := get(); got != 200 {
-		t.Errorf("session: %d", got)
+}
+
+func TestSessionRequestsAreStrict(t *testing.T) {
+	e := newEnv(t)
+	valid := session.Random()
+	for _, body := range []string{``, `null`, `{}`, `[]`, `{"nonce": null}`, `{"nonce": ""}`, `{"nonce": "x"}`,
+		fmt.Sprintf(`{"nonce": %q}`, valid[:42]), fmt.Sprintf(`{"nonce": %q}`, valid+"="),
+		fmt.Sprintf(`{"nonce": %q}`, valid+"\n"), fmt.Sprintf(`{"nonce": %q, "x": 1}`, valid)} {
+		if w := e.do(request("POST", "/api/session/hello", body)); w.Code != 400 {
+			t.Errorf("hello %q: %d", body, w.Code)
+		}
 	}
-	e.now = e.now.Add(sessionLife)
-	if got := get(); got != 401 {
-		t.Errorf("expired session: %d", got)
+
+	client, server := e.hello()
+	code, proof := e.code(), proofBody(client, server)
+	both := strings.TrimSuffix(proof, "}")
+	for _, body := range []string{``, `null`, `{}`, `[]`, `{"code": null}`, `{"code": 1}`,
+		fmt.Sprintf(`{"nonce": %q}`, server), `{"proof": "x"}`, fmt.Sprintf(`{"nonce": %q, "proof": null}`, server),
+		both + fmt.Sprintf(`, "code": %q}`, code), both + `, "code": null}`,
+		fmt.Sprintf(`{"code": %q, "nonce": null}`, code), fmt.Sprintf(`{"code": %q, "x": 1}`, code)} {
+		if w := e.open(body); w.Code != 400 {
+			t.Errorf("session %q: %d", body, w.Code)
+		}
 	}
-	r := request("GET", "/session?code="+e.code(), "")
-	r.Host = "evil.test"
-	if w := e.do(r); w.Code != 403 {
-		t.Errorf("rebound host: %d", w.Code)
+	// None of them used the nonce or the code up.
+	e.key(proof)
+	e.key(codeBody(code))
+
+	large := `{"code": "x"` + strings.Repeat(" ", maxBody) + `}`
+	for _, target := range []string{"/api/session/hello", "/api/session"} {
+		r := request("POST", target, large)
+		r.ContentLength = -1 // chunked
+		if w := e.do(r); w.Code != 413 {
+			t.Errorf("large body to %s: %d", target, w.Code)
+		}
 	}
 }
 
@@ -766,7 +893,7 @@ func TestTokenIsSharedAgainWhenItExists(t *testing.T) {
 	if _, err := EnsureToken(dir); err == nil {
 		t.Error("a token that cannot be shared was accepted")
 	}
-	if _, err := os.Stat(filepath.Join(dir, TokenFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, session.TokenFile)); err != nil {
 		t.Errorf("the existing token is gone: %v", err)
 	}
 }

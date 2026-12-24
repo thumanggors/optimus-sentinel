@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"optimus-sentinel/internal/session"
 )
 
 func TestTokenIsReadableByTheGroupOfTheFolder(t *testing.T) {
@@ -14,7 +16,7 @@ func TestTokenIsReadableByTheGroupOfTheFolder(t *testing.T) {
 	}
 	checkShared(t, dir)
 	// The group may have been created, or its access lost, after the token.
-	if err := os.Chmod(filepath.Join(dir, TokenFile), 0o600); err != nil {
+	if err := os.Chmod(filepath.Join(dir, session.TokenFile), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := EnsureToken(dir); err != nil {
@@ -29,7 +31,7 @@ func checkShared(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Stat(filepath.Join(dir, TokenFile))
+	file, err := os.Stat(filepath.Join(dir, session.TokenFile))
 	if err != nil {
 		t.Fatal(err)
 	}

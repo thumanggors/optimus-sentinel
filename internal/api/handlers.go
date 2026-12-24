@@ -19,6 +19,7 @@ import (
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
 )
 
@@ -82,6 +83,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/notifications", s.notifications)
 	mux.HandleFunc("GET /api/settings", s.settings)
 	mux.HandleFunc("PUT /api/settings", s.setSettings)
+	mux.HandleFunc("POST /api/session/hello", s.hello)
+	mux.HandleFunc("POST /api/session", s.openSession)
 	mux.HandleFunc("POST /api/session/code", s.sessionCode)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "alamat atau metode tidak dikenal")
@@ -103,18 +106,12 @@ func New(d Deps) http.Handler {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 
-		read := r.Method == http.MethodGet || r.Method == http.MethodHead
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
-			s.openSession(w, r) // the code stands in for the token
-			return
-		case s.guard.hasToken(r):
-		case r.Header.Get("Authorization") != "" || !s.guard.hasSession(r):
+		// These two are how a client gets its credentials. Without a token, anyone could
+		// prove to know it.
+		open := s.Token != "" && r.Method == http.MethodPost &&
+			(r.URL.Path == "/api/session/hello" || r.URL.Path == "/api/session")
+		if !open && s.guard.access(r) == none {
 			fail(w, http.StatusUnauthorized, "token atau sesi tidak valid")
-			return
-		// Pages on other ports of this host get the cookie sent along too.
-		case !read && r.Header.Get("Origin") == "":
-			fail(w, http.StatusForbidden, "perubahan lewat sesi browser butuh header Origin")
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -479,26 +476,54 @@ func applyWebhook(req settingsRequest, c *config.Config) error {
 	return nil
 }
 
-// sessionCode needs the token: with a cookie alone, a session could renew itself
-// for ever.
+// hello proves to a client that this API knows the token, before the client has to
+// prove anything itself.
+func (s *server) hello(w http.ResponseWriter, r *http.Request) {
+	var req helloRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if !session.Valid(req.Nonce) {
+		fail(w, http.StatusBadRequest, "nonce harus berupa 32 byte dalam base64url tanpa padding")
+		return
+	}
+	nonce, proof := s.guard.hello(req.Nonce)
+	reply(w, map[string]any{"nonce": nonce, "proof": proof})
+}
+
+// openSession exchanges a proof or a code for a session.
+func (s *server) openSession(w http.ResponseWriter, r *http.Request) {
+	var req sessionRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	nonce, proof, code := req.Nonce, req.Proof, req.Code
+	byProof := nonce.set && proof.set && !code.set
+	byCode := code.set && !nonce.set && !proof.set
+	if !byProof && !byCode || nonce.null || proof.null || code.null {
+		fail(w, http.StatusBadRequest, "isi permintaan harus nonce dan proof, atau code saja")
+		return
+	}
+	var key string
+	var ok bool
+	if byProof {
+		key, ok = s.guard.prove(nonce.value, proof.value)
+	} else {
+		key, ok = s.guard.redeem(code.value)
+	}
+	if !ok {
+		fail(w, http.StatusUnauthorized, "bukti atau kode sesi salah, sudah dipakai, atau kedaluwarsa")
+		return
+	}
+	reply(w, map[string]any{"session": key, "expires_in_seconds": int(sessionLife / time.Second)})
+}
+
 func (s *server) sessionCode(w http.ResponseWriter, r *http.Request) {
-	if !s.guard.hasToken(r) {
-		fail(w, http.StatusForbidden, "kode sesi hanya bisa dibuat dengan token")
+	if s.guard.access(r) != full {
+		fail(w, http.StatusForbidden, "kode sesi tidak bisa dibuat dari sesi yang dibuka dengan kode")
 		return
 	}
 	reply(w, map[string]any{"code": s.guard.newCode(), "expires_in_seconds": int(codeLife / time.Second)})
-}
-
-// openSession sets the session cookie and leaves the address with the code.
-func (s *server) openSession(w http.ResponseWriter, r *http.Request) {
-	session, ok := s.guard.redeem(r.URL.Query().Get("code"))
-	if !ok {
-		fail(w, http.StatusUnauthorized, "kode sesi salah, sudah dipakai, atau kedaluwarsa")
-		return
-	}
-	// Not Secure, because the API has no TLS and some browsers would drop it.
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 const (

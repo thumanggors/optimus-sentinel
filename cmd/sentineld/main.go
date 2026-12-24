@@ -15,13 +15,13 @@ import (
 	"unicode"
 
 	"optimus-sentinel/internal/alert"
-	"optimus-sentinel/internal/api"
 	"optimus-sentinel/internal/app"
 	"optimus-sentinel/internal/collector"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/platform"
 	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/service"
+	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
 )
 
@@ -225,7 +225,7 @@ func install(args []string, misuse func(string) int, stdout, stderr io.Writer) i
 		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
 		return exitFailed
 	}
-	token := filepath.Join(platform.DefaultDataDir(), api.TokenFile)
+	token := filepath.Join(platform.DefaultDataDir(), session.TokenFile)
 	fmt.Fprintf(stdout, "Service %s terpasang dan berjalan.\nToken API ada di %s dan bisa dibaca oleh %s\n",
 		service.Name, token, printable(done.Account))
 	if done.TokenKept {

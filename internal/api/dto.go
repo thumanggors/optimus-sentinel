@@ -160,6 +160,17 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &o.value)
 }
 
+type helloRequest struct {
+	Nonce string `json:"nonce"`
+}
+
+// sessionRequest has either a nonce and a proof or a code.
+type sessionRequest struct {
+	Nonce optional[string] `json:"nonce"`
+	Proof optional[string] `json:"proof"`
+	Code  optional[string] `json:"code"`
+}
+
 type ratingRequest struct {
 	RatingTBWBytes optional[uint64] `json:"rating_tbw_bytes"`
 }

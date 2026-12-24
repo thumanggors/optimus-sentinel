@@ -125,7 +125,7 @@ systemctl daemon-reload
 
 ## API
 
-API hanya terbuka di `127.0.0.1`, port bawaan 47800, dan setiap permintaan butuh token. Dari PowerShell, dengan akun yang disebut di `--user`, tanpa hak Administrator:
+API hanya terbuka di `127.0.0.1`, port bawaan 47800, dan datanya hanya diberikan kepada pemegang token atau kunci sesi. Dari PowerShell, dengan akun yang disebut di `--user`, tanpa hak Administrator:
 
 ```
 $token = [IO.File]::ReadAllText("C:\ProgramData\OptimusSentinel\api.token").Trim()
@@ -140,6 +140,18 @@ Di Linux, tanpa menampilkan token di daftar proses:
 ```
 { printf 'Authorization: Bearer '; cat /var/lib/optimus-sentinel/api.token; } | curl -H @- http://127.0.0.1:47800/api/drives
 ```
+
+Contoh `curl` di atas mengirim token langsung dan tidak memeriksa siapa yang menjawab di port itu. Bila service sedang mati dan program lain memakai port 47800, program itu menerima tokennya. Pastikan service berjalan sebelum memakai cara ini.
+
+Program bisa menghindarinya dengan membuka sesi. Token tidak ikut dikirim, dan server lebih dulu membuktikan bahwa ia memegang token yang sama:
+
+| Permintaan | Isi | Jawaban |
+|---|---|---|
+| `POST /api/session/hello` | `{"nonce": c}`, `c` berupa 32 byte acak dalam base64url tanpa padding | `{"nonce": s, "proof": ...}`. Cocokkan `proof` dengan bukti `sentinel-server`, dan berhenti bila berbeda. `s` berlaku 60 detik untuk satu kali pakai. |
+| `POST /api/session` | `{"nonce": s, "proof": ...}` dengan bukti `sentinel-client`, atau `{"code": kode}` | `{"session": kunci, "expires_in_seconds": 43200}`. Kunci dikirim lewat `Authorization: Bearer`, seperti token. |
+| `POST /api/session/code` | Kosong, dengan token atau sesi yang dibuka lewat bukti | `{"code": kode, "expires_in_seconds": 60}`, untuk membuka satu sesi di browser |
+
+Bukti adalah HMAC-SHA256 dengan kunci berupa teks token, atas teks `peran\nport\nc\ns` (`\n` adalah satu baris baru), ditulis dalam base64url tanpa padding. Semua sesi berakhir setelah 12 jam atau saat service berhenti.
 
 Bila `api.token` dihapus, service membuat token baru saat dijalankan ulang, tetapi di Windows akun `--user` tidak lagi punya akses. Jalankan `uninstall`, lalu `install` dengan `--use-existing-data`.
 

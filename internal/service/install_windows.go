@@ -12,6 +12,7 @@ import (
 	"optimus-sentinel/internal/api"
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/session"
 )
 
 // ManualSteps is empty where Install and Uninstall work.
@@ -136,12 +137,12 @@ func (in *installer) prepareData(o InstallOptions, user *windows.SID) (tokenKept
 		return false, fmt.Errorf("smartctl tidak dipakai: %w", err)
 	}
 	for _, e := range entries {
-		tokenKept = tokenKept || strings.EqualFold(e.Name(), api.TokenFile)
+		tokenKept = tokenKept || strings.EqualFold(e.Name(), session.TokenFile)
 	}
 	if _, err := api.EnsureToken(in.dir); err != nil {
 		return false, err
 	}
-	if err := in.share(filepath.Join(in.dir, api.TokenFile), user); err != nil {
+	if err := in.share(filepath.Join(in.dir, session.TokenFile), user); err != nil {
 		return false, in.dataRemains(fmt.Errorf("izin baca token API tidak bisa diberikan: %w", err))
 	}
 	// The new files must pass the check that the service makes at every start. They
