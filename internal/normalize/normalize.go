@@ -1,5 +1,6 @@
 // Package normalize turns `smartctl --json -a` output into model types.
-// A value that is absent, malformed or out of range stays nil.
+// A value that is absent, or a number that is malformed or out of range, stays
+// nil. A value of the wrong JSON type fails the whole report.
 package normalize
 
 import (

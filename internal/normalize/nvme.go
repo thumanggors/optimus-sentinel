@@ -37,8 +37,8 @@ func parseNVMe(rep *report, res *Result) {
 	m.TempCritC = integer(rep.NVMeThresholds.Critical)
 	m.CriticalWarning = byteValue(h.CriticalWarning)
 	m.PercentageUsed = percentage(h.PercentageUsed)
-	m.AvailableSparePct = percentage(h.AvailableSpare)
-	m.SpareThreshold = percentage(h.AvailableSpareThreshold)
+	m.AvailableSparePct = sparePercentage(h.AvailableSpare)
+	m.SpareThreshold = sparePercentage(h.AvailableSpareThreshold)
 	m.BytesRead = dataUnits(h.DataUnitsRead)
 	m.BytesWritten = dataUnits(h.DataUnitsWritten)
 	m.PowerCycles = counter(h.PowerCycles)
@@ -55,6 +55,15 @@ func percentage(n json.Number) *int {
 		return nil
 	}
 	return model.Ptr(int(*v))
+}
+
+// sparePercentage reads an NVMe spare percentage, which cannot exceed 100.
+func sparePercentage(n json.Number) *int {
+	v := percentage(n)
+	if v == nil || *v > 100 {
+		return nil
+	}
+	return v
 }
 
 func dataUnits(n json.Number) *uint64 {

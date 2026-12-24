@@ -120,3 +120,14 @@ func TestParseRejectsBrokenJSON(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestParseAvailableSpareAbove100IsUnavailable(t *testing.T) {
+	r, err := Parse([]byte(`{"device":{"protocol":"NVMe"},"nvme_smart_health_information_log":{"available_spare":101,"available_spare_threshold":101}}`))
+	must(t, err)
+	eq(t, r.Metrics, model.Metrics{})
+
+	r, err = Parse([]byte(`{"device":{"protocol":"NVMe"},"nvme_smart_health_information_log":{"available_spare":100,"available_spare_threshold":100}}`))
+	must(t, err)
+	eq(t, r.Metrics.AvailableSparePct, model.Ptr(100))
+	eq(t, r.Metrics.SpareThreshold, model.Ptr(100))
+}
