@@ -42,19 +42,13 @@ type Assessment struct {
 	RulesetVersion string
 }
 
-// WearEstimate is the estimated remaining SSD wear life. It is not filled yet.
-type WearEstimate struct {
-	Available, OverFiveYears bool
-	MinDays, MaxDays         int
-	Method, Reason           string
-}
-
 // Assess scores the drive from its latest successful snapshot and the history
 // leading up to it.
 func Assess(in Input) Assessment {
 	a := Assessment{Status: "unknown", Confidence: "low", RulesetVersion: RulesetVersion}
 
 	base := baseline(in.History)
+	a.Wear = estimateWear(in.Device, base)
 	if len(base) == 0 {
 		return a
 	}
