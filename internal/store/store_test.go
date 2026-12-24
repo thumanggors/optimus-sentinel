@@ -768,3 +768,44 @@ func TestPrefailMigrationKeepsOldSnapshots(t *testing.T) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }
+
+// A service opens the database again in every cycle while that fails.
+func TestRepeatedFailuresLeaveOneBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := openWithMigrations(path, migrations(t, nil))
+	must(t, err)
+	must(t, s.Close())
+	attempt := func(sql string) {
+		t.Helper()
+		if s, err := openWithMigrations(path, migrations(t, map[string]string{"0002_x.sql": sql})); err == nil {
+			s.Close()
+			t.Fatal("opened")
+		}
+	}
+
+	real := vacuumInto
+	defer func() { vacuumInto = real }()
+	vacuumInto = func(_ *sql.DB, target string) error {
+		must(t, os.WriteFile(target, []byte("half"), 0o600))
+		return errors.New("damaged")
+	}
+	for range 3 {
+		attempt("SELECT 1;")
+	}
+	if got := backups(t, path); len(got) != 1 {
+		t.Errorf("unfinished copies: %v", got)
+	}
+	vacuumInto = real
+	for range 3 {
+		attempt("INSERT INTO nowhere VALUES (1);")
+	}
+	if got := backups(t, path); len(got) != 1 || strings.HasSuffix(got[0], partialSuffix) {
+		t.Errorf("backups: %v", got)
+	}
+	// Without its copy the database is copied again.
+	must(t, os.Remove(backups(t, path)[0]))
+	attempt("INSERT INTO nowhere VALUES (1);")
+	if got := backups(t, path); len(got) != 1 {
+		t.Errorf("backups: %v", got)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 //go:embed migrations/*.sql
@@ -114,14 +115,30 @@ func apply(db *sql.DB, m migration) error {
 
 // backup copies the database next to itself. The copy is written under a
 // ".partial" name and gets its backup name only once complete, so a failed one
-// cannot pass for a backup. No existing file is replaced or removed.
+// cannot pass for a backup. No other file is replaced or removed.
+//
+// A service opens a database that cannot be migrated again and again. So a version
+// that this process has already copied is not copied twice, and the unfinished
+// copy of an earlier attempt makes way for the next.
 func backup(db *sql.DB, path string, version int) error {
+	copiesMu.Lock()
+	defer copiesMu.Unlock()
+	if last := copies[path]; last.version == version {
+		if !last.unfinished {
+			if _, err := os.Lstat(last.file); err == nil {
+				return nil
+			}
+		} else if err := os.Remove(last.file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	base := fmt.Sprintf("%s.bak-v%d-%s", path, version, now().UTC().Format("20060102T150405Z"))
 	target, err := freeName(base)
 	if err != nil {
 		return err
 	}
 	partial := target + partialSuffix
+	copies[path] = copied{version, partial, true}
 	if err := vacuumInto(db, partial); err != nil {
 		return fmt.Errorf("write %s: %w", partial, err)
 	}
@@ -135,8 +152,21 @@ func backup(db *sql.DB, path string, version int) error {
 	if err := os.Rename(partial, target); err != nil {
 		return fmt.Errorf("name the backup %s: %w", partial, err)
 	}
+	copies[path] = copied{version, target, false}
 	return nil
 }
+
+// copied is the latest copy that this process made of a database.
+type copied struct {
+	version    int
+	file       string
+	unfinished bool
+}
+
+var (
+	copiesMu sync.Mutex
+	copies   = map[string]copied{} // by path of the database
+)
 
 const partialSuffix = ".partial"
 
