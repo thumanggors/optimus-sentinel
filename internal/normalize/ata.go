@@ -2,9 +2,14 @@ package normalize
 
 import (
 	"encoding/json"
+	"regexp"
 
 	"optimus-sentinel/internal/model"
 )
+
+// rawCount matches a raw string that starts with a plain count, such as "8" or
+// "0 (0 5)".
+var rawCount = regexp.MustCompile(`^(\d+)(?: \(.*\))?$`)
 
 type ataAttributes struct {
 	Table []ataAttribute `json:"table"`
@@ -20,9 +25,25 @@ type ataAttribute struct {
 	Flags      struct {
 		Prefailure bool `json:"prefailure"`
 	} `json:"flags"`
-	Raw struct {
-		Value json.Number `json:"value"`
-	} `json:"raw"`
+	Raw ataRaw `json:"raw"`
+}
+
+type ataRaw struct {
+	Value  json.Number `json:"value"`
+	String *string     `json:"string"`
+}
+
+// count reads the printed form, because value is the whole 48-bit field and may
+// pack several counters. value is used only when there is no string.
+func (r ataRaw) count() *uint64 {
+	if r.String == nil {
+		return counter(r.Value)
+	}
+	m := rawCount.FindStringSubmatch(*r.String)
+	if m == nil {
+		return nil
+	}
+	return counter(json.Number(m[1]))
 }
 
 // parseATA maps only the attributes whose meaning is the same across vendors.
@@ -40,7 +61,7 @@ func parseATA(rep *report, res *Result) {
 	m.PowerOnHours = counter(rep.PowerOnTime.Hours)
 	m.PowerCycles = counter(rep.PowerCycleCount)
 
-	if rep.ATAAttributes.Table == nil {
+	if len(rep.ATAAttributes.Table) == 0 {
 		return
 	}
 	failing := false
@@ -49,7 +70,7 @@ func parseATA(rep *report, res *Result) {
 			failing = true
 		}
 
-		id, raw := integer(a.ID), counter(a.Raw.Value)
+		id, raw := integer(a.ID), a.Raw.count()
 		if id == nil || raw == nil {
 			continue
 		}

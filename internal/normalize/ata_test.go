@@ -114,3 +114,46 @@ func TestParseWWN(t *testing.T) {
 		eq(t, r.Device.WWN, want)
 	}
 }
+
+// smartctl prints some attributes as several packed counters; raw.value is then
+// the whole 48-bit number and only the leading integer of the string is the count.
+func TestParseATARawString(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want *uint64
+	}{
+		{`{"value":327680,"string":"0 (0 5)"}`, model.Ptr(uint64(0))},
+		{`{"value":327688,"string":"8 (0 5)"}`, model.Ptr(uint64(8))},
+		{`{"value":7,"string":"7"}`, model.Ptr(uint64(7))},
+		{`{"value":7}`, model.Ptr(uint64(7))},
+		{`{"value":327680,"string":"0/5"}`, nil},
+		{`{"value":5,"string":"5h+12m"}`, nil},
+		{`{"value":5,"string":"5 (0 5) x"}`, nil},
+		{`{"value":5,"string":""}`, nil},
+		{`{"value":5,"string":"99999999999999999999999"}`, nil},
+	} {
+		r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[{"id":5,"raw":` + tc.raw + `}]}}`))
+		must(t, err)
+		eq(t, r.Metrics.ReallocatedSectors, tc.want)
+		if tc.want == nil {
+			eq(t, len(r.Attributes), 0)
+		} else if len(r.Attributes) != 1 || r.Attributes[0].Raw != *tc.want {
+			t.Errorf("%s: attributes %#v", tc.raw, r.Attributes)
+		}
+	}
+}
+
+func TestParseATAUnrecognisedRawStringStillFails(t *testing.T) {
+	r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[
+		{"id":5,"when_failed":"now","flags":{"prefailure":true},"raw":{"value":5,"string":"a/b"}}]}}`))
+	must(t, err)
+	eq(t, r.Metrics, model.Metrics{PrefailBelowThreshold: model.Ptr(true)})
+	eq(t, len(r.Attributes), 0)
+}
+
+func TestParseATAEmptyAttributeTable(t *testing.T) {
+	r, err := Parse([]byte(`{"device":{"protocol":"ATA"},"ata_smart_attributes":{"table":[]}}`))
+	must(t, err)
+	eq(t, r.Metrics, model.Metrics{})
+	eq(t, len(r.Attributes), 0)
+}
