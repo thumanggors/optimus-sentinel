@@ -25,6 +25,9 @@ const (
 	channel = "webhook"
 )
 
+// ErrScan matches the error of a run in which the drives could not be listed.
+var ErrScan = errors.New("pemindaian drive gagal")
+
 var (
 	errAbsent     = errors.New("drive tidak muncul saat pemindaian")
 	errNoIdentity = errors.New("laporan smartctl tidak memuat model, serial, atau WWN")
@@ -53,6 +56,7 @@ type App struct {
 	// instead of being sent. The Notifier then only gets the critical alerts that
 	// could not be stored. It may be changed between runs.
 	Channels []string
+	Assess   func(scoring.Input) scoring.Assessment // nil = scoring.Assess
 }
 
 // DeviceReport is the result for one drive. Device has no ID when the drive
@@ -82,14 +86,20 @@ type outgoing struct {
 }
 
 // RunOnce reads every drive once, stores and assesses the readings, and then
-// delivers the alerts that were not queued. A failure of one drive is in its report. The returned
-// error covers the run itself and failed deliveries. Only when the drives could
-// not be read are there no reports with it: a failing database must not hide a
-// failing drive.
+// delivers the alerts that were not queued. A failure of one drive, even a panic,
+// is in its report. The returned error covers the run itself and failed
+// deliveries. There are reports with it unless ctx was cancelled: a failing
+// database must not hide a failing drive, and when the scan fails, the known
+// drives count as unreadable.
 func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
-	refs, err := a.Collector.Scan(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("pemindaian drive gagal: %w", err)
+	refs, scanErr := a.Collector.Scan(ctx)
+	absent := errAbsent
+	if scanErr != nil {
+		scanErr = fmt.Errorf("%w: %w", ErrScan, scanErr)
+		if ctx.Err() != nil {
+			return nil, scanErr
+		}
+		refs, absent = nil, scanErr
 	}
 	readings, err := a.readAll(ctx, refs)
 	if err != nil {
@@ -101,7 +111,7 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 	var reports []DeviceReport
 	var queue []outgoing
 	for _, r := range readings {
-		report, send := a.process(r, now)
+		report, send := a.processSafely(r, now)
 		reports = append(reports, report)
 		queue = append(queue, send...)
 	}
@@ -115,20 +125,21 @@ func (a *App) RunOnce(ctx context.Context) ([]DeviceReport, error) {
 			continue
 		}
 		if due {
-			report, send := a.process(&reading{path: d.Path, status: "failed", err: errAbsent, stored: d.Device}, now)
+			report, send := a.processSafely(&reading{path: d.Path, status: "failed", err: absent, stored: d.Device}, now)
 			reports = append(reports, report)
 			queue = append(queue, send...)
 		}
 	}
 
-	if a.OnReports != nil {
+	// Without a scan, an empty list does not mean that there are no drives.
+	if a.OnReports != nil && (scanErr == nil || len(reports) > 0) {
 		a.OnReports(reports)
 	}
 	send := a.deliver
 	if len(a.Channels) > 0 {
 		send = a.sendDirect
 	}
-	return reports, errors.Join(storeErr, send(ctx, queue))
+	return reports, errors.Join(scanErr, storeErr, send(ctx, queue))
 }
 
 // match finds the stored devices that the readings belong to. If the database
@@ -368,6 +379,20 @@ func (a *App) absentDue(id string, now time.Time) (bool, error) {
 	return false, nil
 }
 
+// processSafely is process, but a panic ends up in the report, so that one odd
+// drive does not keep the others from being assessed.
+func (a *App) processSafely(r *reading, now time.Time) (report DeviceReport, send []outgoing) {
+	err := Safely(func() error {
+		report, send = a.process(r, now)
+		return nil
+	})
+	if err != nil {
+		report = DeviceReport{Device: r.stored, Status: r.status, Err: errors.Join(r.err, err)}
+		report.Device.Path = r.path
+	}
+	return report, send
+}
+
 // process stores and assesses one reading and returns the alerts to send. A
 // storage error is added to the report and does not stop the remaining steps.
 func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
@@ -408,7 +433,11 @@ func (a *App) process(r *reading, now time.Time) (DeviceReport, []outgoing) {
 		fail(a.Store.SaveSnapshot(snapshot, r.parsed.Attributes, r.raw))
 	}
 
-	report.Assessment = scoring.Assess(scoring.Input{Device: report.Device, History: history, Now: now})
+	assess := a.Assess
+	if assess == nil {
+		assess = scoring.Assess
+	}
+	report.Assessment = assess(scoring.Input{Device: report.Device, History: history, Now: now})
 	if r.status == "standby" {
 		if len(a.Channels) == 0 || id == "" {
 			return report, nil

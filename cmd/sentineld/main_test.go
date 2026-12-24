@@ -28,6 +28,8 @@ func TestMain(m *testing.M) {
 	switch {
 	case report == "":
 		os.Exit(m.Run())
+	case report == brokenScan:
+		os.Exit(2)
 	case slices.Equal(os.Args[1:], []string{"--scan", "--json"}):
 		fmt.Print(`{"devices": [{"name": "/dev/nvme0"}, {"name": "/dev/nvme0"}]}`)
 	case slices.Equal(os.Args[1:], []string{"--json", "-a", "-n", "standby", "/dev/nvme0"}):
@@ -37,6 +39,8 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(0)
 }
+
+const brokenScan = "broken"
 
 const failingNVMe = `{"device": {"protocol": "NVMe"}, "model_name": "N", "serial_number": "S1",
 	"smart_status": {"passed": false}, "nvme_smart_health_information_log": {"critical_warning": 8,
@@ -257,5 +261,24 @@ func TestRunRefusesAFolderOfAUser(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("the folder was created")
+	}
+}
+
+func TestFailedScanShowsTheKnownDrives(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "s.db")
+	bin := fakeSmartctl(t, brokenScan)
+	code, stdout, stderr := exec(t, "", "once", "--db", db, "--smartctl", bin)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "pemindaian drive gagal") {
+		t.Errorf("no known drive: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	fakeSmartctl(t, failingNVMe)
+	if code, _, stderr := exec(t, "", "once", "--db", db, "--smartctl", bin); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr)
+	}
+	fakeSmartctl(t, brokenScan)
+	code, stdout, stderr = exec(t, "", "once", "--db", db, "--smartctl", bin)
+	if code != 1 || !strings.Contains(stdout, "N (/dev/nvme0)") || !strings.Contains(stdout, "gagal dibaca") ||
+		strings.Contains(stdout, "Tidak ada drive") || !strings.Contains(stderr, "pemindaian drive gagal") {
+		t.Errorf("known drive: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

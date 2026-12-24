@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"optimus-sentinel/internal/app"
 )
 
 func TestLogRotatesAtItsLimit(t *testing.T) {
@@ -91,7 +93,7 @@ func TestNotesLogOnlyChanges(t *testing.T) {
 	n := notes{log: newLogger(&out)}
 	x := errors.New("x")
 	for _, err := range []error{nil, x, x, errors.New("y"), nil, nil, x,
-		&panicError{"p", "stack 1"}, &panicError{"p", "stack 2"}} {
+		&app.PanicError{Value: "p", Stack: "stack 1"}, &app.PanicError{Value: "p", Stack: "stack 2"}} {
 		n.set("drive /dev/sda", err)
 	}
 	var got []string

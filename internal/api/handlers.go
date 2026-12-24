@@ -29,6 +29,7 @@ const (
 	maxAlerts        = 500
 	maxNotifications = 100
 	maxURL           = 2048 // bytes
+	minSecret        = 16   // bytes
 	maxSecret        = 512  // bytes
 	staleAfter       = 24 * time.Hour
 )
@@ -448,6 +449,8 @@ func checkWebhook(req settingsRequest, c config.Config) (status int, msg string)
 	// otherwise have alerts signed with a secret they do not know.
 	case strings.TrimSpace(secret.value) == "":
 		return http.StatusBadRequest, "webhook_secret wajib diisi, juga setiap kali webhook_url diganti"
+	case len(secret.value) < minSecret:
+		return http.StatusBadRequest, "webhook_secret minimal 16 byte"
 	case !url.set && !opens(c.WebhookURL):
 		return http.StatusConflict, cannotOpen // half of the pair would stay useless
 	}

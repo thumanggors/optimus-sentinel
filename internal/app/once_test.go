@@ -16,6 +16,7 @@ import (
 	"optimus-sentinel/internal/alert"
 	"optimus-sentinel/internal/collector"
 	"optimus-sentinel/internal/model"
+	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/store"
 )
 
@@ -535,16 +536,81 @@ func TestNilNotifierStillSavesAlerts(t *testing.T) {
 	}
 }
 
-func TestScanErrorBlamesNoDrive(t *testing.T) {
+// A scan that fails says nothing about the drives, but they are not monitored
+// either, and that must not stay silent.
+func TestFailedScanCountsAsUnreadable(t *testing.T) {
 	e := newEnv(t)
 	e.col.set(hdd, drive("S", "F1", 0), nil)
 	id := e.cycle()[0].Device.ID
 	e.col.scanErr = errors.New("scan failed")
-	if reports, err := e.app.RunOnce(context.Background()); !errors.Is(err, e.col.scanErr) || len(reports) != 0 {
-		t.Errorf("got %v, %v", reports, err)
+	for range 3 {
+		reports, err := e.app.RunOnce(context.Background())
+		if !errors.Is(err, e.col.scanErr) || !errors.Is(err, ErrScan) {
+			t.Errorf("error %v", err)
+		}
+		if len(reports) != 1 || reports[0].Status != "failed" || !errors.Is(reports[0].Err, ErrScan) {
+			t.Fatalf("reports %+v", reports)
+		}
+		e.now = e.now.Add(15 * time.Minute)
 	}
-	if n := len(e.history(id)); n != 1 {
-		t.Errorf("%d snapshots", n)
+	if a := e.active(id); len(a) != 1 || a[0].RuleID != alert.UnreadableRule || len(e.history(id)) != 4 {
+		t.Errorf("alerts %+v, %d snapshots", a, len(e.history(id)))
+	}
+	e.col.scanErr = nil
+	if r := e.cycle(); r[0].Status != "ok" || r[0].Device.ID != id {
+		t.Errorf("afterwards %+v", r)
+	}
+}
+
+func TestFailedScanWithoutKnownDrives(t *testing.T) {
+	e := newEnv(t)
+	e.col.scanErr = errors.New("scan failed")
+	e.app.OnReports = func(r []DeviceReport) { t.Errorf("reported %+v", r) } // reads as "no drives"
+	for _, db := range []*store.Store{e.app.Store, nil} {
+		e.app.Store = db
+		if reports, err := e.app.RunOnce(context.Background()); !errors.Is(err, e.col.scanErr) || len(reports) != 0 {
+			t.Errorf("got %v, %v", reports, err)
+		}
+	}
+}
+
+func TestCancelledScanSaysNothingAboutTheDrives(t *testing.T) {
+	e := newEnv(t)
+	e.col.set(hdd, drive("S", "F1", 0), nil)
+	id := e.cycle()[0].Device.ID
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.col.scanErr = ctx.Err()
+	if reports, err := e.app.RunOnce(ctx); !errors.Is(err, context.Canceled) || len(reports) != 0 || len(e.history(id)) != 1 {
+		t.Errorf("got %v, %v, %d snapshots", reports, err, len(e.history(id)))
+	}
+}
+
+func TestPanicOverOneDriveLeavesTheOthers(t *testing.T) {
+	e := newEnv(t)
+	e.col.set(hdd, drive("S1", "F1", 0), nil)
+	e.col.set(nvme, drive("S2", "F1", 0), nil)
+	e.app.Assess = func(in scoring.Input) scoring.Assessment {
+		if in.Device.Serial == "S1" {
+			panic("odd drive")
+		}
+		return scoring.Assess(in)
+	}
+	for range 2 {
+		reports := e.cycle()
+		bad, good := byPath(t, reports, hdd), byPath(t, reports, nvme)
+		var p *PanicError
+		if !errors.As(bad.Err, &p) || !strings.Contains(bad.Err.Error(), "odd drive") || !strings.Contains(p.Stack, "once_test.go") {
+			t.Errorf("odd drive: %v", bad.Err)
+		}
+		if good.Err != nil || good.Assessment.RulesetVersion == "" {
+			t.Errorf("other drive: %+v", good)
+		}
+	}
+	// A drive that is gone is processed in another place.
+	e.col.drop(hdd)
+	if r := byPath(t, e.cycle(), hdd); r.Err == nil || !strings.Contains(r.Err.Error(), "odd drive") {
+		t.Errorf("gone: %v", r.Err)
 	}
 }
 

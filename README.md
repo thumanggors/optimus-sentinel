@@ -108,13 +108,15 @@ Drive dibaca segera setelah mulai, lalu tiap interval (bawaan 15 menit), sampai 
 | `api.token` | Token untuk API di `127.0.0.1`, port bawaan 47800 |
 | `sentineld.log` | Log. Setelah 5 MB diganti namanya menjadi `sentineld.log.1`, yang menimpa file lama. |
 
-Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), database tidak bisa dibuka, atau port sudah dipakai. Selama berhenti, tidak ada drive yang dipantau.
+Program berhenti dengan kode keluar 1 bila folder data atau `smartctl` bisa diubah pengguna biasa, `config.json` rusak (file itu tidak ditimpa), atau database tidak bisa dibuka. Selama berhenti, tidak ada drive yang dipantau.
+
+Bila port sudah dipakai atau `api.token` bermasalah, drive tetap dipantau dan webhook tetap dikirim. API dicoba lagi tiap 30 detik, dan sebabnya tercatat di log.
 
 Di Windows, rahasia webhook hanya bisa dibuka oleh akun yang menyimpannya. Bila `run` dijalankan dengan akun lain, alert tetap masuk antrean dan log menyebut bahwa URL serta rahasianya perlu diisi ulang.
 
 ### Webhook
 
-Bagian ini untuk `once`. Pada `run`, webhook diatur lewat API, dan alert yang gagal terkirim dicoba lagi sampai 7 hari.
+Bagian ini untuk `once`. Pada `run`, webhook diatur lewat API dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari.
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 

@@ -27,7 +27,7 @@ const (
 	testHost   = "127.0.0.1:47800"
 	testOrigin = "http://" + testHost
 	hookURL    = "https://hooks.example.test/in/url-token"
-	hookSecret = "hook-secret"
+	hookSecret = "hook-secret-0123"
 )
 
 var t0 = time.Date(2026, 3, 10, 8, 0, 0, 0, time.UTC)
@@ -555,7 +555,7 @@ func TestSettings(t *testing.T) {
 		`{"smartctl": "/tmp/x"}`, `{"port": 1}`, `{"webhook_url": null}`, `{"webhook_secret": null}`,
 		`{"webhook_url": "` + hookURL + `"}`, `{"webhook_secret": "` + hookSecret + `"}`,
 		set("https://a.test/"+strings.Repeat("u", maxURL), hookSecret), set(hookURL, strings.Repeat("s", maxSecret+1)),
-		set(hookURL, ""), set(hookURL, " "), set("", hookSecret), set("http://example.test/"+hookSecret, hookSecret),
+		set(hookURL, ""), set(hookURL, strings.Repeat(" ", 20)), set(hookURL, hookSecret[1:]), set("", hookSecret), set("http://example.test/"+hookSecret, hookSecret),
 		set("://"+hookSecret, hookSecret), "{\"webhook_url\": \"" + hookURL + "\", \"webhook_secret\": \"\xff" + hookSecret + "\"}",
 	} {
 		w := e.call(400, "PUT", "/api/settings", body)
@@ -580,8 +580,8 @@ func TestSettings(t *testing.T) {
 	if u, s := e.webhook(); u != hookURL || s != hookSecret {
 		t.Errorf("stored %q %q", u, s)
 	}
-	e.call(200, "PUT", "/api/settings", `{"webhook_secret": "new"}`)
-	if u, s := e.webhook(); u != hookURL || s != "new" {
+	e.call(200, "PUT", "/api/settings", `{"webhook_secret": "new-secret-012345"}`)
+	if u, s := e.webhook(); u != hookURL || s != "new-secret-012345" {
 		t.Errorf("stored %q %q", u, s)
 	}
 	long, longSecret := "https://a.test/"+strings.Repeat("u", maxURL-15), strings.Repeat("s", maxSecret)
@@ -630,8 +630,8 @@ func TestSettingsWhenSecretsCannotBeOpened(t *testing.T) {
 		t.Errorf("webhook %v", hook)
 	}
 	before := e.configFile()
-	for _, body := range []string{`{"webhook_secret": "new"}`,
-		`{"interval_minutes": 20, "webhook_secret": "new"}`} {
+	for _, body := range []string{`{"webhook_secret": "new-secret-012345"}`,
+		`{"interval_minutes": 20, "webhook_secret": "new-secret-012345"}`} {
 		e.call(409, "PUT", "/api/settings", body)
 	}
 	if e.configFile() != before {

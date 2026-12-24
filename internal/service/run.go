@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,10 +29,9 @@ import (
 )
 
 const (
-	dbName = "sentinel.db"
-	// Limits for stopping, one after the other. Together they stay below 10 s.
-	httpWithin = 2 * time.Second
-	stopWithin = 6 * time.Second
+	dbName     = "sentinel.db"
+	stopWithin = 8 * time.Second // for everything
+	httpWithin = 2 * time.Second // for open requests, as part of it
 )
 
 // Replaced in tests.
@@ -54,9 +52,10 @@ type Options struct {
 	SecureDir   func(path string) error // nil = platform.SecureDataDir
 	CheckBinary func(path string) error // nil = platform.CheckAdminOnly
 
-	minute     time.Duration // the unit of the configured interval
-	sendEvery  time.Duration // between two runs of the dispatcher
-	stopWithin time.Duration // how long to wait for a running cycle
+	minute      time.Duration // the unit of the configured interval
+	sendEvery   time.Duration // between two runs of the dispatcher
+	listenEvery time.Duration // between two attempts to start the API
+	stopWithin  time.Duration // how long to wait for a running cycle
 }
 
 func (o Options) withDefaults() Options {
@@ -80,6 +79,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.sendEvery == 0 {
 		o.sendEvery = 30 * time.Second
+	}
+	if o.listenEvery == 0 {
+		o.listenEvery = 30 * time.Second
 	}
 	if o.stopWithin == 0 {
 		o.stopWithin = stopWithin
@@ -109,7 +111,8 @@ type service struct {
 }
 
 // Run monitors until ctx is cancelled, and then returns nil within 10 seconds. An
-// error means that the monitoring could not start or cannot go on.
+// error means that the monitoring could not start. The API never keeps it from
+// starting and never ends it.
 //
 // The path of smartctl and the port are read from the config only here. The other
 // settings change while running.
@@ -165,34 +168,14 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	s.use(c)
 
-	server, ln, err := s.listen(ctx, o.Listen, c.Port)
-	if err != nil {
-		closeDB()
-		return err
-	}
-	s.log.printf("service mulai, API di %s", ln.Addr())
-
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(ln) }()
+	s.log.printf("service mulai")
 	var work sync.WaitGroup
 	work.Go(func() { s.monitor(ctx) })
 	work.Go(func() { s.send(ctx) })
+	// Last and on its own: whoever takes the port must not stop the monitoring.
+	work.Go(func() { s.serveAPI(ctx, o, c.Port) })
+	<-ctx.Done()
 
-	select {
-	case <-ctx.Done():
-	case err = <-served:
-		// Nothing would show the alerts on the desktop any more.
-		err = fmt.Errorf("API berhenti: %w", err)
-	}
-	stop()
-
-	within, cancel := context.WithTimeout(context.Background(), httpWithin)
-	defer cancel()
-	if server.Shutdown(within) != nil {
-		server.Close()
-	}
 	done := make(chan struct{})
 	go func() {
 		work.Wait()
@@ -204,29 +187,69 @@ func Run(ctx context.Context, o Options) (err error) {
 	case <-time.After(o.stopWithin):
 		s.log.printf("siklus yang berjalan belum selesai dan ditinggalkan")
 	}
-	return err
+	return nil
 }
 
-// listen opens the port on the loopback address and prepares the API for it.
-func (s *service) listen(ctx context.Context, listen func(string) (net.Listener, error), port int) (*http.Server, net.Listener, error) {
+// serveAPI keeps the API running until ctx is cancelled. While it cannot start,
+// the drives are monitored and the webhook is served all the same.
+func (s *service) serveAPI(ctx context.Context, o Options, port int) {
+	state := notes{log: s.log}
+	for {
+		err := app.Safely(func() error {
+			return s.serve(ctx, o.Listen, port, func() { state.set("API", nil) })
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		state.set("API", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(o.listenEvery):
+		}
+	}
+}
+
+// serve runs the API until ctx is cancelled or it fails. It calls started once the
+// port is open.
+func (s *service) serve(ctx context.Context, listen func(string) (net.Listener, error), port int, started func()) error {
 	token, err := api.EnsureToken(s.dir)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	s.log.hide(token)
 	ln, err := listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("port %d tidak bisa dibuka, mungkin dipakai program lain: %w", port, err)
+		return fmt.Errorf("port %d tidak bisa dibuka, mungkin dipakai program lain: %w", port, err)
 	}
+	defer ln.Close()
 	addr, ok := ln.Addr().(*net.TCPAddr)
 	if !ok {
-		ln.Close()
-		return nil, nil, errors.New("API butuh port TCP")
+		return errors.New("butuh port TCP")
 	}
-	return s.server(ctx, api.New(api.Deps{Store: s.db, Token: token, Port: addr.Port, DataDir: s.dir,
+	server := s.server(ctx, api.New(api.Deps{Store: s.db, Token: token, Port: addr.Port, DataDir: s.dir,
 		ConfigChanged: s.reload,
 		OnError:       func(err error) { s.log.printf("API: %v", err) },
-	})), ln, nil
+	}))
+	started()
+	s.log.printf("API terbuka di %s", addr)
+
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(ln) }()
+	select {
+	case <-ctx.Done():
+		err = nil
+	case err = <-served:
+		err = fmt.Errorf("berhenti: %w", err)
+	}
+	// Also after a failure: the next API must not share config.json with requests
+	// that this one still answers.
+	within, cancel := context.WithTimeout(context.Background(), httpWithin)
+	defer cancel()
+	if server.Shutdown(within) != nil {
+		server.Close()
+	}
+	return err
 }
 
 func (s *service) server(ctx context.Context, h http.Handler) *http.Server {
@@ -294,12 +317,7 @@ func (s *service) openWebhook(c config.Config) (app.Notifier, error) {
 // monitor runs a cycle at once and then one per interval, counted from start to
 // start. A cycle that takes longer delays the next one.
 func (s *service) monitor(ctx context.Context) {
-	c := &cycles{service: s, notes: notes{log: s.log}}
-	c.app = app.App{Collector: guarded{s.drives, s.log}, Store: s.db,
-		OnRepeat: func(name string) { c.repeated = append(c.repeated, name) }}
-	if source, ok := s.drives.(*collector.Smartctl); ok {
-		source.OnSkip = func(string) { c.skipped++ }
-	}
+	c := s.newCycles()
 	for ctx.Err() == nil {
 		start := time.Now()
 		c.run(ctx)
@@ -328,13 +346,23 @@ type cycles struct {
 	skipped  int
 }
 
+func (s *service) newCycles() *cycles {
+	c := &cycles{service: s, notes: notes{log: s.log}}
+	c.app = app.App{Collector: guarded{s.drives, s.log}, Store: s.db,
+		OnRepeat: func(name string) { c.repeated = append(c.repeated, name) }}
+	if source, ok := s.drives.(*collector.Smartctl); ok {
+		source.OnSkip = func(string) { c.skipped++ }
+	}
+	return c
+}
+
 func (c *cycles) run(ctx context.Context) {
 	now := c.current.Load()
 	c.app.Channels, c.app.Notifier = now.channels, now.notifier
 	c.repeated, c.skipped = nil, 0
 
 	var reports []app.DeviceReport
-	err := safely(func() (err error) {
+	err := app.Safely(func() (err error) {
 		reports, err = c.app.RunOnce(ctx)
 		return err
 	})
@@ -342,8 +370,15 @@ func (c *cycles) run(ctx context.Context) {
 		return // it was cut short, which is no problem
 	}
 	c.notes.set("siklus", err)
-	if err != nil && reports == nil {
-		return // nothing is known about the drives
+	for _, r := range reports {
+		name := "drive " + r.Device.Path
+		if r.Device.ID != "" {
+			name += " (" + r.Device.ID + ")" // a drive that is gone may share the path
+		}
+		c.notes.set(name, r.Err)
+	}
+	if errors.Is(err, app.ErrScan) || err != nil && reports == nil {
+		return // the scan is not known to be better or worse than before
 	}
 	var none, repeated, skipped error
 	if len(reports) == 0 {
@@ -360,25 +395,26 @@ func (c *cycles) run(ctx context.Context) {
 		skipped = fmt.Errorf("%d dilewati karena namanya tidak didukung", c.skipped)
 	}
 	c.notes.set("drive lain", skipped)
-	for _, r := range reports {
-		name := "drive " + r.Device.Path
-		if r.Device.ID != "" {
-			name += " (" + r.Device.ID + ")" // a drive that is gone may share the path
-		}
-		c.notes.set(name, r.Err)
-	}
 }
 
-// guarded lets a panic while reading a drive count as a failure of that drive, so
-// that the others are still monitored. It also hides the serial of every drive
+// guarded lets a panic of the collector count as a failure of the scan or of the
+// drive, so that the rest is still monitored. It also hides the serial of every drive
 // from the log before anything else can fail on it.
 type guarded struct {
 	collector.Collector
 	log *logger
 }
 
+func (g guarded) Scan(ctx context.Context) (out []collector.DeviceRef, err error) {
+	err = app.Safely(func() (err error) {
+		out, err = g.Collector.Scan(ctx)
+		return err
+	})
+	return out, err
+}
+
 func (g guarded) Read(ctx context.Context, ref collector.DeviceRef) (out collector.RawReading, err error) {
-	err = safely(func() (err error) {
+	err = app.Safely(func() (err error) {
 		if out, err = g.Collector.Read(ctx, ref); err != nil {
 			return err
 		}
@@ -398,7 +434,7 @@ func (s *service) send(ctx context.Context) {
 	}}
 	last := ""
 	for {
-		err := safely(func() error { return d.Once(ctx) })
+		err := app.Safely(func() error { return d.Once(ctx) })
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return
 		}
@@ -419,29 +455,11 @@ func (s *service) send(ctx context.Context) {
 	}
 }
 
-// panicError is a panic that was turned into an error. Its text leaves out the
-// stack, whose addresses differ each time.
-type panicError struct {
-	value any
-	stack string
-}
-
-func (p *panicError) Error() string { return fmt.Sprintf("panic: %v", p.value) }
-
-func safely(f func() error) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = &panicError{v, string(debug.Stack())}
-		}
-	}()
-	return f()
-}
-
 // withStack returns the text of err, and where it happened if it was a panic.
 func withStack(err error) string {
-	var p *panicError
+	var p *app.PanicError
 	if errors.As(err, &p) {
-		return err.Error() + "\n" + p.stack
+		return err.Error() + "\n" + p.Stack
 	}
 	return err.Error()
 }

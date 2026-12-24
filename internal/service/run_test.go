@@ -13,7 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +25,7 @@ import (
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/store"
 )
 
@@ -82,13 +83,13 @@ func (f *fake) Read(ctx context.Context, ref collector.DeviceRef) (collector.Raw
 
 type running struct {
 	*setup
-	t      *testing.T
-	url    string
-	ln     net.Listener
-	asked  string // the address that Listen was called with
-	cancel context.CancelFunc
-	done   chan struct{}
-	err    error
+	t         *testing.T
+	url       string
+	asked     string        // the address that Listen was called with
+	listening chan struct{} // closed when the API got its port
+	cancel    context.CancelFunc
+	done      chan struct{}
+	err       error
 }
 
 type setup struct {
@@ -111,22 +112,34 @@ func newSetup(t *testing.T) *setup {
 		CheckBinary: func(string) error { return nil },
 		minute:      time.Hour,
 		sendEvery:   5 * time.Millisecond,
+		listenEvery: 10 * time.Millisecond,
 	}}
 }
 
-// start runs the service until the test ends, and returns once it listens.
+// start is launch for a service whose API is expected to work.
 func start(t *testing.T, s *setup) *running {
 	t.Helper()
+	r := launch(t, s)
+	select {
+	case <-r.listening:
+	case <-r.done:
+		t.Fatalf("Run: %v", r.err)
+	}
+	return r
+}
+
+// launch runs the service until the test ends.
+func launch(t *testing.T, s *setup) *running {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &running{setup: s, t: t, cancel: cancel, done: make(chan struct{})}
-	listening := make(chan struct{})
+	r := &running{setup: s, t: t, cancel: cancel, done: make(chan struct{}), listening: make(chan struct{})}
 	o := s.Options
 	listen := o.Listen
 	o.Listen = func(addr string) (net.Listener, error) {
 		ln, err := listen(addr)
-		if err == nil {
-			r.asked, r.ln, r.url = addr, ln, "http://"+ln.Addr().String()
-			close(listening)
+		if err == nil && r.url == "" {
+			r.asked, r.url = addr, "http://"+ln.Addr().String()
+			close(r.listening)
 		}
 		return ln, err
 	}
@@ -135,11 +148,6 @@ func start(t *testing.T, s *setup) *running {
 		close(r.done)
 	}()
 	t.Cleanup(func() { r.stop() })
-	select {
-	case <-listening:
-	case <-r.done:
-		t.Fatalf("Run: %v", r.err)
-	}
 	return r
 }
 
@@ -317,8 +325,8 @@ func TestCancelStopsARunningCycle(t *testing.T) {
 }
 
 func TestCancelDoesNotWaitForAStuckCycle(t *testing.T) {
-	if stopWithin+httpWithin >= 10*time.Second {
-		t.Errorf("stopping may take %v", stopWithin+httpWithin)
+	if stopWithin >= 10*time.Second || httpWithin >= stopWithin {
+		t.Errorf("stopping may take %v, the API %v", stopWithin, httpWithin)
 	}
 	s := newSetup(t)
 	s.stopWithin = 20 * time.Millisecond
@@ -342,33 +350,124 @@ func TestCancelDoesNotWaitForAStuckCycle(t *testing.T) {
 	r.wait("closed database", func() bool { return os.Remove(filepath.Join(s.DataDir, dbName)) == nil })
 }
 
-func TestPortInUse(t *testing.T) {
+func TestPortInUseDoesNotStopTheMonitoring(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
 	s := newSetup(t)
-	s.Listen = nil
+	s.Listen = Options{}.withDefaults().Listen
 	saveConfig(t, s.DataDir, func(c *config.Config) { c.Port = port })
-	err = Run(context.Background(), s.Options)
-	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(port)) {
-		t.Errorf("Run: %v", err)
+	r := launch(t, s)
+	busy := fmt.Sprintf("port %d tidak bisa dibuka", port)
+	r.wait("cycle", func() bool { return r.fake.scans.Load() == 1 })
+	r.wait("log", func() bool { return strings.Contains(r.log.String(), busy) })
+	time.Sleep(100 * time.Millisecond) // about 10 attempts
+	if n := strings.Count(r.log.String(), busy); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, r.log)
 	}
-	if !strings.Contains(s.log.String(), strconv.Itoa(port)) {
-		t.Errorf("log:\n%s", s.log)
+	ln.Close()
+	<-r.listening
+	r.wait("alert from before the API", func() bool { return r.noted() == 1 })
+	r.wait("logged recovery", func() bool { return strings.Contains(r.log.String(), "API: kembali normal") })
+	if err := r.stop(); err != nil {
+		t.Errorf("Run: %v", err)
 	}
 }
 
-func TestRunEndsWhenTheAPIFails(t *testing.T) {
-	r := start(t, newSetup(t))
-	r.ln.Close()
-	select {
-	case <-r.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("still running without its API")
+func TestBadTokenDoesNotStopTheMonitoring(t *testing.T) {
+	s := newSetup(t)
+	path := filepath.Join(s.DataDir, "api.token")
+	must(t, os.WriteFile(path, []byte("bad-token"), 0o600))
+	r := launch(t, s)
+	r.wait("cycle", func() bool { return r.fake.scans.Load() == 1 })
+	r.wait("log", func() bool { return strings.Contains(r.log.String(), "api.token") })
+	if strings.Contains(r.log.String(), "bad-token") {
+		t.Errorf("log:\n%s", r.log)
 	}
-	if r.err == nil {
-		t.Error("no error")
+	must(t, os.Remove(path)) // as the message says
+	<-r.listening
+	r.wait("alert", func() bool { return r.noted() == 1 })
+}
+
+func TestAPIComesBackAfterItFails(t *testing.T) {
+	s := newSetup(t)
+	s.minute = time.Millisecond
+	var opened atomic.Int32
+	listen := s.Listen
+	s.Listen = func(addr string) (net.Listener, error) {
+		ln, err := listen(addr)
+		if opened.Add(1) == 1 && err == nil {
+			ln.Close() // Serve fails at once
+		}
+		return ln, err
+	}
+	r := launch(t, s)
+	r.wait("second start", func() bool { return opened.Load() >= 2 })
+	n := r.fake.scans.Load()
+	r.wait("cycle", func() bool { return r.fake.scans.Load() > n })
+	time.Sleep(50 * time.Millisecond)
+	if opened.Load() != 2 || !strings.Contains(r.log.String(), "API: berhenti") {
+		t.Errorf("opened %d times, log:\n%s", opened.Load(), r.log)
+	}
+	if err := r.stop(); err != nil {
+		t.Errorf("Run: %v", err)
+	}
+}
+
+func TestFailingScanRaisesAnAlert(t *testing.T) {
+	s := newSetup(t)
+	s.minute = time.Millisecond
+	s.fake.scan = func(_ context.Context, n int32) error {
+		if n > 1 {
+			return errors.New("no scan")
+		}
+		return nil
+	}
+	r := start(t, s)
+	r.wait("alert", func() bool {
+		for _, x := range r.call("GET", "/api/notifications", "")["notifications"].([]any) {
+			if x.(map[string]any)["rule_id"] == alert.UnreadableRule {
+				return true
+			}
+		}
+		return false
+	})
+	log := r.log.String()
+	if strings.Count(log, "siklus: pemindaian drive gagal: no scan") != 1 || strings.Contains(log, "tidak ada drive yang ditemukan") {
+		t.Errorf("log:\n%s", log)
+	}
+}
+
+// The panic is about a drive whose serial was seen for the first time.
+func TestPanicOverOneDriveIsLoggedWithoutItsSerial(t *testing.T) {
+	var out syncBuffer
+	db, err := store.Open(filepath.Join(t.TempDir(), dbName))
+	must(t, err)
+	defer db.Close()
+	f := &fake{}
+	f.drives.Store(2)
+	s := &service{log: newLogger(&out), db: db, drives: f}
+	s.current.Store(&settings{channels: []string{"desktop"}})
+	c := s.newCycles()
+	c.app.Assess = func(in scoring.Input) scoring.Assessment {
+		if in.Device.Serial == "SER-0001" {
+			panic("cannot assess SER-0001")
+		}
+		return scoring.Assess(in)
+	}
+	for range 4 {
+		c.run(context.Background())
+	}
+	log := out.String()
+	// Once as an unknown drive, and once under the ID that it got by then.
+	if strings.Count(log, "panic: cannot assess") != 2 || strings.Contains(log, "SER-0001") {
+		t.Errorf("log:\n%s", log)
+	}
+	q, err := db.After("desktop", 0, 100)
+	must(t, err)
+	if !slices.ContainsFunc(q, func(q store.Queued) bool { return q.Alert.RuleID == "smart_failed" }) {
+		t.Errorf("no alert for the other drive: %+v", q)
 	}
 }
 
@@ -443,7 +542,7 @@ func TestWebhookChangesWithoutRestart(t *testing.T) {
 	s.minute = 100 * time.Microsecond
 	r := start(t, s)
 	r.wait("first drive", func() bool { return r.noted() == 1 })
-	r.call("PUT", "/api/settings", fmt.Sprintf(`{"webhook_url": %q, "webhook_secret": "k"}`, hook.URL))
+	r.call("PUT", "/api/settings", fmt.Sprintf(`{"webhook_url": %q, "webhook_secret": "0123456789abcdef"}`, hook.URL))
 	next := func() { // lets a cycle that began with the old settings end
 		n := r.fake.scans.Load()
 		r.wait("cycle", func() bool { return r.fake.scans.Load() >= n+2 })
@@ -553,7 +652,7 @@ func TestNilOptionsSelectThePlatform(t *testing.T) {
 	if !same(o.SecureDir, platform.SecureDataDir) || !same(o.CheckBinary, platform.CheckAdminOnly) {
 		t.Error("the checks are not those of the platform")
 	}
-	if o.DataDir != platform.DefaultDataDir() || o.minute != time.Minute || o.sendEvery != 30*time.Second || o.stopWithin != stopWithin {
+	if o.DataDir != platform.DefaultDataDir() || o.minute != time.Minute || o.sendEvery != 30*time.Second || o.listenEvery != 30*time.Second || o.stopWithin != stopWithin {
 		t.Errorf("defaults %+v", o)
 	}
 }
@@ -603,5 +702,29 @@ func TestServerHasTimeouts(t *testing.T) {
 	srv := (&service{log: newLogger(io.Discard)}).server(context.Background(), nil)
 	if srv.ReadHeaderTimeout <= 0 || srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 || srv.IdleTimeout <= 0 || srv.ErrorLog == nil {
 		t.Errorf("server %+v", srv)
+	}
+}
+
+func TestFailedScanDoesNotEndScanProblems(t *testing.T) {
+	var out syncBuffer
+	db, err := store.Open(filepath.Join(t.TempDir(), dbName))
+	must(t, err)
+	defer db.Close()
+	f := &fake{}
+	f.drives.Store(1)
+	f.scan = func(_ context.Context, n int32) error {
+		if n > 1 {
+			return errors.New("no scan")
+		}
+		return nil
+	}
+	s := &service{log: newLogger(&out), db: db, drives: f}
+	s.current.Store(&settings{channels: []string{"desktop"}})
+	c := s.newCycles()
+	c.run(context.Background()) // stores the drive, so that later cycles have a report
+	c.notes.set("drive lain", errors.New("1 dilewati"))
+	c.run(context.Background())
+	if strings.Contains(out.String(), "kembali normal") {
+		t.Errorf("log:\n%s", &out)
 	}
 }
