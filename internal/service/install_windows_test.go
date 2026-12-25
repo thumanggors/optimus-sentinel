@@ -58,9 +58,10 @@ func newInstaller(t *testing.T) (*installer, *fakeManager) {
 			}
 			return m.call("secure")
 		},
+		sessionUser: func() (string, error) { return `PC\sesi`, m.call("session user") },
 		lookup: func(name string) (*windows.SID, string, error) {
 			sid, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
-			return sid, `PC\` + name, err
+			return sid, `PC\` + strings.TrimPrefix(name, `PC\`), err
 		},
 		share: func(path string, _ *windows.SID) error {
 			if _, err := os.Stat(path); err != nil {
@@ -98,6 +99,23 @@ func TestInstallOrder(t *testing.T) {
 	}
 	if c, err := config.Load(in.dir); err != nil || c.Smartctl != smartctl {
 		t.Errorf("config %+v, %v", c, err)
+	}
+}
+
+func TestInstallForTheSessionUser(t *testing.T) {
+	in, m := newInstaller(t)
+	if done := mustInstall(t, in, InstallOptions{SessionUser: true}); done.Account != `PC\sesi` || !m.created() {
+		t.Errorf("installed %+v, calls %q", done, m.calls)
+	}
+
+	in, m = newInstaller(t)
+	bad := errors.New("tidak ada pengguna")
+	m.fail["session user"] = bad
+	if _, err := in.install(InstallOptions{SessionUser: true}); !errors.Is(err, bad) || m.created() {
+		t.Errorf("err %v, calls %q", err, m.calls)
+	}
+	if _, err := os.Stat(in.dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the data folder was created")
 	}
 }
 

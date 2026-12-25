@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,8 @@ func TestInstallCommand(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no user":           {"install"},
 		"empty user":        {"install", "--user", ""},
+		"two users":         {"install", "--user", "a", "--session-user"},
+		"two users, empty":  {"install", "--session-user", "--user", ""},
 		"relative smartctl": {"install", "--user", "a", "--smartctl", "smartctl.exe"},
 		"empty smartctl":    {"install", "--user", "a", "--smartctl", ""},
 		"unknown flag":      {"install", "--user", "a", "--data", `C:\x`},
@@ -41,6 +44,12 @@ func TestInstallCommand(t *testing.T) {
 		!strings.Contains(stdout, done.Account) || strings.Contains(stdout, "Catatan") {
 		t.Errorf("code %d, options %+v, stdout %q, stderr %q", code, got, stdout, stderr)
 	}
+	got = nil
+	want = service.InstallOptions{SessionUser: true, UseExistingData: true}
+	if code, stdout, _ := exec(t, "", "install", "--session-user", "--use-existing-data"); code != 0 || len(got) != 1 || got[0] != want ||
+		!strings.Contains(stdout, done.Account) {
+		t.Errorf("session user: code %d, options %+v, stdout %q", code, got, stdout)
+	}
 	done.TokenKept = true
 	if _, stdout, _ := exec(t, "", "install", "--user", "a"); !strings.Contains(stdout, "Catatan: token yang sudah ada") {
 		t.Errorf("kept token: stdout %q", stdout)
@@ -52,6 +61,41 @@ func TestInstallCommand(t *testing.T) {
 	for _, args := range [][]string{{"install", "--user", "a"}, {"uninstall"}} {
 		if code, _, stderr := exec(t, "", args...); code != 1 || !strings.Contains(stderr, "alasan") {
 			t.Errorf("%q: code %d, stderr %q", args, code, stderr)
+		}
+	}
+}
+
+func TestCommandsOfTheInstaller(t *testing.T) {
+	var fail error
+	var calls []string
+	oldPrecheck, oldClose, oldDelete := precheck, closeApp, deleteData
+	t.Cleanup(func() { precheck, closeApp, deleteData = oldPrecheck, oldClose, oldDelete })
+	precheck = func() (string, error) { calls = append(calls, "precheck"); return `PC\nama saya`, fail }
+	closeApp = func() (int, error) { calls = append(calls, "close"); return 2, fail }
+	deleteData = func() error { calls = append(calls, "delete"); return fail }
+
+	for _, args := range [][]string{{"precheck", "x"}, {"close-app", "--force"}, {"delete-data"}, {"delete-data", "--yes", `C:\x`}} {
+		if code, _, stderr := exec(t, "", args...); code != 2 || stderr == "" || len(calls) != 0 {
+			t.Errorf("%q: code %d, calls %q", args, code, calls)
+		}
+	}
+	// The installer passes this on as the value of --user.
+	if code, stdout, stderr := exec(t, "", "precheck"); code != 0 || stdout != "PC\\nama saya\n" || stderr != "" {
+		t.Errorf("precheck: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, _ := exec(t, "", "close-app"); code != 0 || !strings.Contains(stdout, "2") {
+		t.Errorf("close-app: code %d, stdout %q", code, stdout)
+	}
+	if code, stdout, _ := exec(t, "", "delete-data", "--yes"); code != 0 || !strings.Contains(stdout, "dihapus") {
+		t.Errorf("delete-data: code %d, stdout %q", code, stdout)
+	}
+	if want := []string{"precheck", "close", "delete"}; !slices.Equal(calls, want) {
+		t.Errorf("calls %q", calls)
+	}
+	fail = errors.New("alasan")
+	for _, args := range [][]string{{"precheck"}, {"close-app"}, {"delete-data", "--yes"}} {
+		if code, stdout, stderr := exec(t, "", args...); code != 1 || stdout != "" || !strings.Contains(stderr, "alasan") {
+			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, stdout, stderr)
 		}
 	}
 }

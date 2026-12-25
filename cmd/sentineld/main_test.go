@@ -18,6 +18,7 @@ import (
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/service"
+	"optimus-sentinel/internal/version"
 )
 
 // fakeEnv makes this test binary answer like smartctl, so that whole runs can be
@@ -27,6 +28,9 @@ const fakeEnv = "SENTINEL_TEST_SMARTCTL"
 func TestMain(m *testing.M) {
 	installService = func(service.InstallOptions) (service.Installed, error) { panic("a test reached the service manager") }
 	uninstallService = func() error { panic("a test reached the service manager") }
+	precheck = func() (string, error) { panic("a test looked at the installation") }
+	closeApp = func() (int, error) { panic("a test closed programs") }
+	deleteData = func() error { panic("a test deleted the data folder") }
 	report := os.Getenv(fakeEnv)
 	switch {
 	case report == "":
@@ -283,5 +287,11 @@ func TestFailedScanShowsTheKnownDrives(t *testing.T) {
 	if code != 1 || !strings.Contains(stdout, "N (/dev/nvme0)") || !strings.Contains(stdout, "gagal dibaca") ||
 		strings.Contains(stdout, "Tidak ada drive") || !strings.Contains(stderr, "pemindaian drive gagal") {
 		t.Errorf("known drive: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if code, stdout, _ := exec(t, "", "--version"); code != 0 || stdout != version.Version+"\n" {
+		t.Errorf("code %d, stdout %q", code, stdout)
 	}
 }

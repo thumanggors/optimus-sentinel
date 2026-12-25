@@ -14,6 +14,7 @@ import (
 	"optimus-sentinel/internal/client"
 	"optimus-sentinel/internal/notify"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/version"
 )
 
 // execute runs the program with fake commands and returns what reached them.
@@ -85,6 +86,13 @@ func TestHelp(t *testing.T) {
 		if ran, _, code, stdout, stderr := execute(t, args...); ran != "" || code != 0 || !strings.Contains(stdout, "Pemakaian:") || stderr != "" {
 			t.Errorf("%q: ran %q, code %d, stdout %q, stderr %q", args, ran, code, stdout, stderr)
 		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	ran, _, code, stdout, _ := execute(t, "--version")
+	if ran != "" || code != 0 || stdout != version.Version+"\n" {
+		t.Errorf("ran %q, code %d, stdout %q", ran, code, stdout)
 	}
 }
 

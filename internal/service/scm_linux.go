@@ -31,5 +31,10 @@ func Install(InstallOptions) (Installed, error) { return Installed{}, errManual 
 // Uninstall is not available on Linux, see ManualSteps.
 func Uninstall() error { return errManual }
 
+// The parts for the Windows installer are not available on Linux either.
+func Precheck() (string, error) { return "", errManual }
+func CloseApp() (int, error)    { return 0, errManual }
+func DeleteData() error         { return errManual }
+
 // Host does nothing: systemd needs no protocol, and keeps what is written to stderr.
 func Host(Program) (code int, hosted bool) { return 0, false }

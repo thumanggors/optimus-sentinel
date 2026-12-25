@@ -34,6 +34,7 @@ type installer struct {
 	exe, dir    string
 	checkBinary func(path string) error
 	secureDir   func(path string) error
+	sessionUser func() (string, error)
 	lookup      func(user string) (sid *windows.SID, account string, err error)
 	share       func(path string, user *windows.SID) error
 }
@@ -45,7 +46,7 @@ func newRealInstaller() (*installer, error) {
 	}
 	return &installer{manager: scm{}, exe: exe, dir: platform.DefaultDataDir(),
 		checkBinary: platform.CheckAdminOnly, secureDir: platform.SecureDataDir,
-		lookup: platform.LookupUser, share: platform.ShareRead}, nil
+		sessionUser: platform.SessionUser, lookup: platform.LookupUser, share: platform.ShareRead}, nil
 }
 
 // Install registers this program as a service that runs as SYSTEM, and starts it.
@@ -70,7 +71,7 @@ func (in *installer) install(o InstallOptions) (done Installed, err error) {
 			return done, fmt.Errorf("smartctl tidak dipakai: %w", err)
 		}
 	}
-	user, account, err := in.lookup(o.User)
+	user, account, err := in.account(o)
 	if err != nil {
 		return done, err
 	}
@@ -95,6 +96,16 @@ func (in *installer) install(o InstallOptions) (done Installed, err error) {
 		return done, in.dataRemains(fmt.Errorf("%w; service sudah dihapus lagi", err))
 	}
 	return Installed{Account: account, TokenKept: kept}, nil
+}
+
+// account finds whoever may read the API token.
+func (in *installer) account(o InstallOptions) (sid *windows.SID, name string, err error) {
+	if o.SessionUser {
+		if o.User, err = in.sessionUser(); err != nil {
+			return nil, "", err
+		}
+	}
+	return in.lookup(o.User)
 }
 
 func (in *installer) dataRemains(err error) error {

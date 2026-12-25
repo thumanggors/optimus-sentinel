@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode"
@@ -23,6 +24,7 @@ import (
 	"optimus-sentinel/internal/service"
 	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/store"
+	"optimus-sentinel/internal/version"
 )
 
 const (
@@ -35,8 +37,10 @@ const (
 const usage = `Pemakaian:
   sentineld run [--data <folder>]
   sentineld once --db <path> --smartctl <path absolut> [--webhook <url>]
-  sentineld install --user <DOMAIN\nama> [--smartctl <path absolut>] [--use-existing-data]
+  sentineld install (--user <DOMAIN\nama> | --session-user) [--smartctl <path absolut>]
+                    [--use-existing-data]
   sentineld uninstall
+  sentineld --version
 
 run memantau terus sampai dihentikan:
   --data      folder data, berupa path absolut yang hanya bisa diubah admin;
@@ -51,10 +55,20 @@ install memasang program ini sebagai service Windows yang berjalan sebagai SYSTE
 lalu memulainya. uninstall menghentikan dan menghapus service itu tanpa menyentuh
 folder data. Di Linux keduanya hanya menampilkan langkah untuk systemd.
   --user      akun yang boleh membaca token API
+  --session-user
+              pengganti --user: akun yang sedang login di sesi desktop ini
   --smartctl  path absolut ke smartctl, bila bukan di lokasi bawaan
   --use-existing-data
               pakai folder data yang sudah berisi; periksa dulu isinya, karena
               program tidak bisa memastikan siapa yang membuatnya
+
+Perintah berikut dipakai oleh installer Windows:
+  precheck    memeriksa apakah install dengan --session-user dan folder data yang
+              sudah ada akan diterima, tanpa mengubah apa pun, lalu menampilkan akunnya
+  close-app   menutup sentinel.exe dari folder program ini di semua sesi pengguna
+  delete-data --yes
+              menghapus folder data beserta histori dan pengaturannya, hanya bila
+              service sudah dihapus
 
 Jangan jalankan once pada database milik service atau run yang sedang berjalan:
 alert yang baru ditandai sudah dilihat bisa terbuka lagi. Pakai file database
@@ -67,6 +81,9 @@ Jalankan sebagai Administrator (Windows) atau root (Linux).
 var (
 	installService   = service.Install
 	uninstallService = service.Uninstall
+	precheck         = service.Precheck
+	closeApp         = service.CloseApp
+	deleteData       = service.DeleteData
 )
 
 func main() {
@@ -96,15 +113,21 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	case "once":
 	case "run":
 		return runService(ctx, args[1:], misuse, stdout, stderr, started)
-	case "install", "uninstall":
+	case "install", "uninstall", "precheck", "close-app", "delete-data":
 		if service.ManualSteps != "" {
 			fmt.Fprint(stderr, service.ManualSteps)
 			return exitUsage
 		}
-		if args[0] == "install" {
+		switch args[0] {
+		case "install":
 			return install(args[1:], misuse, stdout, stderr)
+		case "uninstall":
+			return uninstall(args[1:], misuse, stdout, stderr)
 		}
-		return uninstall(args[1:], misuse, stdout, stderr)
+		return support(args[0], args[1:], misuse, stdout, stderr)
+	case "--version":
+		fmt.Fprintln(stdout, version.Version)
+		return 0
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -202,11 +225,12 @@ func install(args []string, misuse func(string) int, stdout, stderr io.Writer) i
 	fs.SetOutput(io.Discard)
 	var o service.InstallOptions
 	fs.StringVar(&o.User, "user", "", "")
+	fs.BoolVar(&o.SessionUser, "session-user", false, "")
 	fs.StringVar(&o.Smartctl, "smartctl", "", "")
 	fs.BoolVar(&o.UseExistingData, "use-existing-data", false, "")
 	err := fs.Parse(args)
-	smartctlGiven := false
-	fs.Visit(func(f *flag.Flag) { smartctlGiven = smartctlGiven || f.Name == "smartctl" })
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stdout, usage)
@@ -215,9 +239,11 @@ func install(args []string, misuse func(string) int, stdout, stderr io.Writer) i
 		return misuse("opsi tidak dikenal atau tidak punya nilai")
 	case fs.NArg() > 0:
 		return misuse("ada argumen berlebih")
-	case o.User == "":
-		return misuse("--user wajib diisi")
-	case smartctlGiven && !filepath.IsAbs(o.Smartctl): // an empty one must not mean the default
+	case given["user"] && given["session-user"]:
+		return misuse("--user dan --session-user tidak bisa dipakai bersama")
+	case o.User == "" && !o.SessionUser:
+		return misuse("--user atau --session-user wajib diisi")
+	case given["smartctl"] && !filepath.IsAbs(o.Smartctl): // an empty one must not mean the default
 		return misuse("--smartctl harus berupa path absolut")
 	}
 	done, err := installService(o)
@@ -248,6 +274,37 @@ func uninstall(args []string, misuse func(string) int, stdout, stderr io.Writer)
 		return exitFailed
 	}
 	fmt.Fprintf(stdout, "Service %s dihapus. Folder data %s tidak disentuh.\n", service.Name, platform.DefaultDataDir())
+	return 0
+}
+
+// support runs the commands that only the installer needs.
+func support(name string, args []string, misuse func(string) int, stdout, stderr io.Writer) int {
+	var allowed []string
+	if name == "delete-data" {
+		allowed = []string{"--yes"}
+	}
+	if !slices.Equal(args, allowed) {
+		return misuse(strings.Join(append([]string{"pemakaian yang benar: sentineld", name}, allowed...), " "))
+	}
+	var done string
+	var err error
+	switch name {
+	case "precheck": // the installer reads the account from this
+		done, err = precheck()
+		done = printable(done)
+	case "close-app":
+		var n int
+		n, err = closeApp()
+		done = fmt.Sprintf("Aplikasi yang ditutup: %d", n)
+	case "delete-data":
+		err = deleteData()
+		done = fmt.Sprintf("Folder data %s dihapus.", platform.DefaultDataDir())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Kesalahan: %s\n", printable(err.Error()))
+		return exitFailed
+	}
+	fmt.Fprintln(stdout, done)
 	return 0
 }
 

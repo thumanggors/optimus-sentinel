@@ -2,7 +2,7 @@
 
 Pemantau kesehatan SSD dan HDD. Program membaca data SMART lewat `smartctl`, menyimpan histori di SQLite, lalu memberi skor beserta alasan dan tingkat keyakinannya. Program hanya membaca: tidak ada perintah yang mengubah drive.
 
-Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, pemasangan sebagai service, aplikasi desktop untuk Windows, serta `sentinel open` dan `sentinel notify` untuk pengguna Linux. Installer belum dibuat.
+Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, pemasangan sebagai service, aplikasi desktop untuk Windows, installer untuk Windows, serta `sentinel open` dan `sentinel notify` untuk pengguna Linux.
 
 ## Status pengujian
 
@@ -11,6 +11,7 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 - Service Windows diuji satu kali pada 2026-12-24 di komputer yang sama. `install` membuat folder data dengan izin yang benar, service membaca kedua NVMe lewat `smartctl` dan menjawab di API, lalu mulai sendiri setelah Windows di-restart dengan pengaturan webhook yang masih terbaca. Sesudahnya drive dibaca tiap 15 menit selama sekitar satu setengah jam. `uninstall` menghapus service dan membiarkan folder data, dan pemasangan ulang dengan `--use-existing-data` melanjutkan histori yang sama.
 - **Belum terbukti pada service Windows:** restart otomatis setelah gagal, catatan di Event Viewer, dan pengiriman alert ke webhook (tidak ada alert peringatan atau kritis pada kedua drive).
 - Aplikasi desktop Windows diuji pada 2026-12-25 di komputer yang sama, dengan data contoh dari `devserver`: jendela, tombol Tab, halaman saat service mati, ikon, menu, dan notifikasi. **Belum diuji:** service sungguhan, skala tampilan selain 100%, layar dengan skala berbeda, Explorer yang benar-benar dimulai ulang, logoff, mode Jangan Ganggu, komputer tanpa WebView2 Runtime, dan pembaca layar.
+- **Installer Windows belum pernah dijalankan**, juga penghapusannya dan pemulihan bila pemasangan gagal. Yang sudah diperiksa hanya bahwa installer bisa dibuat dan isinya benar, serta perintah `sentineld` yang dipakainya, lewat tes otomatis.
 - Unit systemd di `packaging/linux` dan langkah pemasangan Linux belum pernah dijalankan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan, termasuk `sentinel open`, `sentinel notify`, dan unit `sentinel-notify.service`. Aturan notifikasinya diuji di Windows dengan data dan jam tiruan, tanpa `notify-send` sungguhan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
@@ -19,6 +20,7 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 
 - Go sesuai versi di `go.mod`, untuk build.
 - Node.js 24, hanya untuk build dashboard.
+- Inno Setup 7, hanya untuk membuat installer Windows.
 - smartmontools, dipasang terpisah. Program ini tidak membawa atau memasangnya.
 - Hak Administrator (Windows) atau root (Linux), karena akses SMART umumnya membutuhkannya.
 
@@ -48,12 +50,26 @@ node cmd/sentinel/winres/render.mjs
 go run github.com/tc-hib/go-winres@v0.3.3 make --in cmd/sentinel/winres/winres.json --out cmd/sentinel/rsrc --arch amd64
 ```
 
-Linux, dari Git Bash atau shell Linux:
+### Installer Windows
+
+Satu perintah menjalankan semua tes, membuat dashboard dan kedua program, lalu membungkusnya:
+
+```
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.0
+```
+
+Hasilnya `dist\OptimusSentinel-Setup-0.1.0.exe`, dan SHA-256 file itu ditampilkan di akhir. Script berhenti pada kegagalan pertama. Installer hanya dibuat, tidak dijalankan. Inno Setup 7 dicari di folder pemasangan pengguna ini dan di `Program Files`; untuk lokasi lain tambahkan `-Iscc "<path ISCC.exe>"`. Versinya masuk ke kedua program (`sentineld --version`), ke informasi file `sentinel.exe`, dan ke installer.
+
+### Linux
+
+Dari Git Bash atau shell Linux:
 
 ```
 GOOS=linux CGO_ENABLED=0 go build -o dist/sentineld ./cmd/sentineld
 GOOS=linux CGO_ENABLED=0 go build -o dist/sentinel ./cmd/sentinel
 ```
+
+### Mencoba dan menguji
 
 Untuk mencoba dashboard dengan data contoh, tanpa service dan tanpa membaca drive:
 
@@ -92,7 +108,52 @@ Bila foldernya sudah ada, isi dan izinnya hanya diperiksa, tidak diubah:
 
 `once` tidak mengatur atau memeriksa izin folder `--db`. Pilih folder yang hanya bisa ditulis admin, seperti pada contoh di bawah. Jangan memakai `C:\ProgramData\OptimusSentinel` sebelum service terpasang: folder yang dibuat `once` di sana mewarisi izin yang longgar, dan `install` akan menolaknya.
 
-## Pasang sebagai service (Windows)
+## Pasang dengan installer (Windows)
+
+Installer ini belum pernah dijalankan, lihat [Status pengujian](#status-pengujian).
+
+1. Pasang [smartmontools](https://www.smartmontools.org) di lokasi bawaannya. Installer berhenti bila `C:\Program Files\smartmontools\bin\smartctl.exe` tidak ada.
+2. Installer tidak ditandatangani, jadi Windows SmartScreen akan memperingatkan bahwa penerbitnya tidak dikenal. Sebelum melanjutkan, bandingkan SHA-256 file itu dengan yang ditampilkan `build.ps1`:
+
+   ```
+   Get-FileHash .\OptimusSentinel-Setup-0.1.0.exe
+   ```
+
+   Bila sama, pilih "More info" lalu "Run anyway". Bila berbeda, jangan jalankan.
+3. Jalankan dengan masuk sebagai pengguna yang akan memakai aplikasinya. Pengguna yang login di desktop itulah yang mendapat izin membaca token API, juga bila Windows meminta kata sandi akun admin lain.
+
+Program dipasang ke `C:\Program Files\OptimusSentinel`, dan lokasinya tidak bisa diganti. Installer memasang dan memulai service, membuat pintasan di Start Menu, dan memulai ikon notifikasi saat pengguna mana pun login. Ikon itu tidak muncul untuk akun yang tidak bisa membaca token.
+
+Bila folder data sudah ada tetapi service tidak terpasang, installer bertanya apakah data itu dipakai. Pilih Ya hanya bila folder itu dari pemasangan Anda sebelumnya. Bila Tidak, pemasangan dibatalkan.
+
+### Memperbarui
+
+Jalankan installer versi baru. Pemasangan dengan tangan di folder yang sama juga diperbarui dengan cara ini. Histori, pengaturan, dan token tetap dipakai, sedangkan izin membaca token pindah ke pengguna yang sedang login. Service lama tetap berjalan sampai semua file baru sudah disalin dan diperiksa. Sesudah itu aplikasi ditutup di semua sesi pengguna, dan service diganti; selama penggantian drive tidak dipantau.
+
+Bila penggantian gagal, installer mencoba memasang kembali versi lama, lalu menyebutkan apakah drive masih dipantau. Bila installer terhenti di tengah penggantian, misalnya karena listrik padam, jalankan installer lagi dan jawab Ya untuk pertanyaan data lama. Sebelum versi baru mengubah susunan database, salinannya disimpan sebagai `sentinel.db.bak-v...` di folder data. Versi lama tidak bisa membuka database yang sudah diubah.
+
+### Tanpa pertanyaan
+
+Dengan `/VERYSILENT /SUPPRESSMSGBOXES`, installer tidak menampilkan apa pun dan aplikasi tidak dibuka. Pembaruan mempertahankan data. Bila folder data ada tetapi service tidak, pemasangan berhenti. Setelah pembaruan, ikon notifikasi baru muncul lagi saat login berikutnya atau saat aplikasi dibuka.
+
+| Kode keluar | Arti |
+|---|---|
+| 0 | Terpasang, dan service berjalan |
+| 1 | smartmontools belum terpasang, atau installer tidak bisa dimulai |
+| 7 | Dihentikan sebelum ada yang diubah |
+| 10 | Service versi baru tidak bisa dipasang. Log installer di `%TEMP%` menyebut sebabnya dan keadaan service |
+| Lainnya | Pemasangan gagal, lihat [daftar Inno Setup](https://jrsoftware.org/ishelp/topic_setupexitcodes.htm) |
+
+### Menghapus
+
+Hapus "Optimus Sentinel" lewat Settings, Apps. Aplikasi ditutup, service dan program dihapus, lalu ada pertanyaan apakah histori dan pengaturan ikut dihapus. Bila Tidak, atau bila penghapusan dijalankan dengan `/SILENT` atau `/VERYSILENT`, folder `C:\ProgramData\OptimusSentinel` tetap ada. Folder itu juga dibiarkan bila isinya bisa diubah pengguna biasa atau memuat symlink atau junction.
+
+Yang tidak pernah dihapus adalah `%LOCALAPPDATA%\OptimusSentinel` milik tiap pengguna, yang berisi catatan notifikasi dan berkas kerja jendela.
+
+## Pasang sebagai service dengan tangan (Windows)
+
+Untuk pemakaian biasa, pakai [installer](#pasang-dengan-installer-windows).
+
 
 Semua perintah di bagian ini untuk PowerShell yang dibuka sebagai Administrator.
 
@@ -111,6 +172,8 @@ Bagian ini baru diuji di satu komputer, lihat [Status pengujian](#status-penguji
    ```
    & "C:\Program Files\OptimusSentinel\sentineld.exe" install --user "NAMA-PC\nama"
    ```
+
+   `--session-user` sebagai pengganti `--user` memilih akun yang sedang login di desktop.
 
    Setelah berhasil, program menampilkan nama lengkap akun yang diberi izin. Pastikan itu akun yang dimaksud.
 
@@ -146,7 +209,7 @@ Remove-Item "C:\ProgramData\OptimusSentinel\api.token"
 
 ## Aplikasi desktop (Windows)
 
-`sentinel.exe` berjalan tanpa hak Administrator, dengan akun yang disebut di `--user`. Yang dibutuhkan adalah Microsoft Edge WebView2 Runtime, yang sudah ada di Windows 11. Bila belum terpasang, program menampilkan petunjuknya.
+`sentinel.exe` berjalan tanpa hak Administrator, dengan akun yang diberi izin membaca token saat pemasangan. Yang dibutuhkan adalah Microsoft Edge WebView2 Runtime, yang sudah ada di Windows 11. Bila belum terpasang, program menampilkan petunjuknya.
 
 | Perintah | Yang dilakukan |
 |---|---|
@@ -355,12 +418,6 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - Pada `once`, alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.
 - Database tidak pernah dibersihkan otomatis.
 
-## Lisensi pustaka jendela
+## Lisensi pustaka
 
-`sentinel.exe` memuat bagian dari pustaka berikut. Lisensinya mewajibkan teks hak cipta ikut disertakan saat program dibagikan.
-
-| Pustaka | Lisensi |
-|---|---|
-| `github.com/jchv/go-webview2` v0.0.0-20260205173254-56598839c808 | MIT |
-| `github.com/jchv/go-winloader` v0.0.0-20250406163304-c1995be93bd1 | ISC |
-| `WebView2Loader.dll` dari Microsoft, di dalam go-webview2 | BSD 3-Clause, di `webviewloader/sdk/LICENSE.txt` |
+Teks lisensi semua yang dimuat kedua program Windows ikut dipasang sebagai `LISENSI-PIHAK-KETIGA.txt`: Go, modul Go, paket npm di dashboard, dan `WebView2Loader.dll` dari Microsoft. `build.ps1` membuat file itu dengan `go run ./internal/licenses --out <file>`, yang gagal bila ada yang tidak punya teks lisensi. Bila program dibagikan tanpa installer, sertakan file itu.

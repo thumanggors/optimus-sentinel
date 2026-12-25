@@ -19,6 +19,7 @@ import (
 	"optimus-sentinel/internal/notify"
 	"optimus-sentinel/internal/platform"
 	"optimus-sentinel/internal/session"
+	"optimus-sentinel/internal/version"
 )
 
 const (
@@ -32,6 +33,7 @@ const (
 const optionsUsage = `
   --port <n>       port API service, bila bukan 47800
   --data <folder>  folder data service, berupa path absolut, bila bukan folder bawaan
+  --version        tampilkan versi saja
 `
 
 type options struct {
@@ -62,6 +64,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	help := func() int {
 		fmt.Fprint(stdout, usage+optionsUsage)
+		return 0
+	}
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Fprintln(stdout, version.Version)
 		return 0
 	}
 	name := ""
