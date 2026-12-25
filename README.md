@@ -6,13 +6,15 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 
 ## Status pengujian
 
-- Diuji satu kali pada 2026-12-24 di Windows 11 dengan smartmontools 7.5: satu NVMe internal (Intel) dan satu NVMe lewat USB (bridge Realtek). Keduanya terbaca, dan nilai utama di database cocok dengan keluaran `smartctl`.
-- **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, pemakaian berhari-hari, dan webhook ke server sungguhan.
+- Pembacaan drive diuji pada 2026-12-24 dan 2026-12-25 di satu komputer Windows 11 (build 26300) dengan smartmontools 7.5: satu NVMe internal (Intel) dan satu NVMe lewat USB (bridge Realtek). Pada kedua NVMe itu nilai yang ditampilkan sama dengan keluaran `smartctl`, kecuali yang berubah di antara dua waktu pembacaan.
+- **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, dan pemakaian berhari-hari.
 - Service Windows diuji satu kali pada 2026-12-24 di komputer yang sama. `install` membuat folder data dengan izin yang benar, service membaca kedua NVMe lewat `smartctl` dan menjawab di API, lalu mulai sendiri setelah Windows di-restart dengan pengaturan webhook yang masih terbaca. Sesudahnya drive dibaca tiap 15 menit selama sekitar satu setengah jam. `uninstall` menghapus service dan membiarkan folder data, dan pemasangan ulang dengan `--use-existing-data` melanjutkan histori yang sama.
-- **Belum terbukti pada service Windows:** restart otomatis setelah gagal, catatan di Event Viewer, dan pengiriman alert ke webhook (tidak ada alert peringatan atau kritis pada kedua drive).
-- Aplikasi desktop Windows diuji pada 2026-12-25 di komputer yang sama, dengan data contoh dari `devserver`: jendela, tombol Tab, halaman saat service mati, ikon, menu, dan notifikasi. **Belum diuji:** service sungguhan, skala tampilan selain 100%, layar dengan skala berbeda, Explorer yang benar-benar dimulai ulang, logoff, komputer tanpa WebView2 Runtime, dan pembaca layar.
-- Mode Jangan Ganggu diuji pada 2026-12-25 di Windows 11 build 26300 selagi mode itu aktif. Dengan Optimus Sentinel sendiri: alert kritis pertama tampil di layar, dan alert kritis kedua hanya masuk daftar notifikasi, karena izin notifikasi penting belum diberikan. Dengan program percobaan: notifikasi biasa tidak tampil, dan klik pada notifikasi yang memuat sebuah alamat membuka alamat itu, dari layar maupun dari daftar, juga setelah program pengirimnya selesai. Setelah pengguna memberi izin itu di Settings, notifikasi penting tampil lagi. **Belum diuji:** klik alert kritis dengan versi Optimus Sentinel yang sekarang, dan versi Windows lain.
-- **Installer Windows belum pernah dijalankan**, juga penghapusannya dan pemulihan bila pemasangan gagal. Yang sudah diperiksa hanya bahwa installer bisa dibuat dan isinya benar, serta perintah `sentineld` yang dipakainya, lewat tes otomatis.
+- Pada 2026-12-25, dengan service sungguhan: setelah prosesnya dimatikan paksa, Windows memulainya lagi sesudah 61 detik. `config.json` yang rusak ditolak, sebabnya tercatat di Event Viewer, dan file itu tidak diubah.
+- Webhook baru diuji ke penerima di komputer yang sama: tanda tangannya cocok, dan alert dikirim ulang setelah penerima yang tadinya mati hidup lagi. **Belum diuji:** webhook ke server sungguhan.
+- Aplikasi desktop Windows diuji pada 2026-12-25 di komputer yang sama, dengan data contoh dan dengan service sungguhan: jendela, tombol Tab, halaman saat service mati, ikon, menu termasuk "Keluar", dan notifikasi dengan teks lengkap. **Belum diuji:** ikon setelah Windows di-restart, Explorer yang dimulai ulang, logoff, skala tampilan selain 100%, layar dengan skala berbeda, komputer tanpa WebView2 Runtime, dan pembaca layar.
+- Mode Jangan Ganggu diuji pada hari dan komputer yang sama. Mode itu menahan alert peringatan, dan alert kritis tampil setelah pengguna mengizinkan notifikasi penting di Settings. Dengan versi 0.1.1, klik alert kritis membuka jendela di depan: dari layar, dari daftar notifikasi, dan setelah "Keluar". **Belum diuji:** versi Windows lain.
+- Installer Windows diuji pada 2026-12-25 di komputer yang sama: tiga kali memperbarui service yang sedang berjalan, terakhir ke 0.1.1, lalu penghapusan beserta datanya, dan pemasangan ulang dengan folder data yang dikembalikan. Histori, alert, dan pengaturan tetap ada pada setiap pembaruan. **Belum diuji:** penghapusan dengan data disimpan, pemulihan bila pemasangan gagal, dan peringatan SmartScreen.
+- **Diubah setelah 0.1.1 dan belum diuji di komputer sungguhan:** pilihan histori saat menghapus program, alert peringatan dan pesan "Pemantauan drive tidak terhubung" sebagai notifikasi yang bisa diklik dari daftar, satu notifikasi untuk tiap alert beserta waktu alert lama, notifikasi segera setelah ikon siap, tombol "Coba lagi" yang ditekan sangat cepat, serta teks webhook, riwayat alert, dan peringatan suhu NVMe.
 - Unit systemd di `packaging/linux` dan langkah pemasangan Linux belum pernah dijalankan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan, termasuk `sentinel open`, `sentinel notify`, dan unit `sentinel-notify.service`. Aturan notifikasinya diuji di Windows dengan data dan jam tiruan, tanpa `notify-send` sungguhan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
@@ -56,10 +58,10 @@ go run github.com/tc-hib/go-winres@v0.3.3 make --in cmd/sentinel/winres/winres.j
 Satu perintah menjalankan semua tes, membuat dashboard dan kedua program, lalu membungkusnya:
 
 ```
-powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.2
 ```
 
-Hasilnya `dist\OptimusSentinel-Setup-0.1.0.exe`, dan SHA-256 file itu ditampilkan di akhir. Script berhenti pada kegagalan pertama. Installer hanya dibuat, tidak dijalankan. Inno Setup 7 dicari di folder pemasangan pengguna ini dan di `Program Files`; untuk lokasi lain tambahkan `-Iscc "<path ISCC.exe>"`. Versinya masuk ke kedua program (`sentineld --version`), ke informasi file `sentinel.exe`, dan ke installer.
+Hasilnya `dist\OptimusSentinel-Setup-0.1.2.exe`, dan SHA-256 file itu ditampilkan di akhir. Script berhenti pada kegagalan pertama. Installer hanya dibuat, tidak dijalankan. Inno Setup 7 dicari di folder pemasangan pengguna ini dan di `Program Files`; untuk lokasi lain tambahkan `-Iscc "<path ISCC.exe>"`. Versinya masuk ke kedua program (`sentineld --version`), ke informasi file `sentinel.exe`, dan ke installer.
 
 ### Linux
 
@@ -111,13 +113,13 @@ Bila foldernya sudah ada, isi dan izinnya hanya diperiksa, tidak diubah:
 
 ## Pasang dengan installer (Windows)
 
-Installer ini belum pernah dijalankan, lihat [Status pengujian](#status-pengujian).
+Installer ini baru diuji di satu komputer, lihat [Status pengujian](#status-pengujian).
 
 1. Pasang [smartmontools](https://www.smartmontools.org) di lokasi bawaannya. Installer berhenti bila `C:\Program Files\smartmontools\bin\smartctl.exe` tidak ada.
 2. Installer tidak ditandatangani, jadi Windows SmartScreen akan memperingatkan bahwa penerbitnya tidak dikenal. Sebelum melanjutkan, bandingkan SHA-256 file itu dengan yang ditampilkan `build.ps1`:
 
    ```
-   Get-FileHash .\OptimusSentinel-Setup-0.1.0.exe
+   Get-FileHash .\OptimusSentinel-Setup-0.1.2.exe
    ```
 
    Bila sama, pilih "More info" lalu "Run anyway". Bila berbeda, jangan jalankan.
@@ -148,7 +150,7 @@ Dengan `/VERYSILENT /SUPPRESSMSGBOXES`, installer tidak menampilkan apa pun dan 
 
 ### Menghapus
 
-Hapus "Optimus Sentinel" lewat Settings, Apps. Aplikasi ditutup, service dan program dihapus, lalu ada pertanyaan apakah histori dan pengaturan ikut dihapus. Bila Tidak, atau bila penghapusan dijalankan dengan `/SILENT` atau `/VERYSILENT`, folder `C:\ProgramData\OptimusSentinel` tetap ada. Folder itu juga dibiarkan bila isinya bisa diubah pengguna biasa atau memuat symlink atau junction, atau bila Windows belum selesai menghapus service.
+Hapus "Optimus Sentinel" lewat Settings, Apps. Aplikasi ditutup dan service dihapus, lalu ada dua pilihan: "Simpan histori dan pengaturan" atau "Hapus permanen". Hanya "Hapus permanen" yang menghapus folder `C:\ProgramData\OptimusSentinel`, dan itu tidak bisa dibatalkan. Bila penghapusan dijalankan dengan `/SILENT` atau `/VERYSILENT`, pertanyaan itu tidak muncul dan folder tetap ada. Folder itu juga dibiarkan bila isinya bisa diubah pengguna biasa atau memuat symlink atau junction, atau bila Windows belum selesai menghapus service.
 
 Yang tidak pernah dihapus adalah `%LOCALAPPDATA%\OptimusSentinel` milik tiap pengguna, yang berisi catatan notifikasi dan berkas kerja jendela.
 
@@ -217,7 +219,7 @@ Remove-Item "C:\ProgramData\OptimusSentinel\api.token"
 | `sentinel.exe` | Memulai tray bila belum berjalan, lalu membuka dashboard di jendela sendiri. Bila jendelanya sudah terbuka, jendela itu yang ditampilkan. |
 | `sentinel.exe tray` | Menampilkan ikon di area notifikasi, dan alert baru sebagai notifikasi. Bila akun ini tidak bisa membaca token, program langsung selesai tanpa pesan. |
 
-Klik ikon atau notifikasi untuk membuka jendela. Alert kritis juga bisa diklik di daftar notifikasi Windows (Windows + N), termasuk setelah "Keluar"; syaratnya ada di Batasan. Klik kanan ikon untuk menu. "Keluar" menghentikan notifikasi sampai `sentinel.exe` dijalankan lagi, dan tidak menutup jendela. Klik alert di daftar sesudah itu hanya membuka jendela, tanpa memulai notifikasi lagi. Menutup jendela tidak menghentikan notifikasi.
+Klik ikon atau notifikasi untuk membuka jendela. Notifikasi juga bisa diklik di daftar notifikasi Windows (Windows + N), termasuk setelah "Keluar"; syaratnya ada di Batasan. Klik kanan ikon untuk menu. "Keluar" menghentikan notifikasi sampai `sentinel.exe` dijalankan lagi, dan tidak menutup jendela. Klik notifikasi di daftar sesudah itu hanya membuka jendela, tanpa memulai notifikasi lagi. Menutup jendela tidak menghentikan notifikasi.
 
 Aturan notifikasinya sama dengan `sentinel notify` di [bagian Linux](#dashboard-dan-notifikasi-linux). Alert terakhir yang sudah ditampilkan dicatat di `%LOCALAPPDATA%\OptimusSentinel\notify.json`.
 
@@ -231,10 +233,11 @@ Batasan:
 
 - Windows yang memutuskan apakah notifikasi tampil. Semua alert tetap ada di riwayat dashboard.
 - Mode Jangan Ganggu menahan alert peringatan. Alert kritis dikirim sebagai notifikasi penting, yang boleh tampil walau mode itu aktif. Syaratnya: Windows 10 build 19041 atau lebih baru, pintasan Start Menu dari installer masih ada, dan Windows mengizinkannya. Bila notifikasi penting tidak bisa dipakai, misalnya karena `sentinel.exe` dijalankan tanpa installer, alert kritis tampil sebagai notifikasi biasa dan ikut tertahan.
+- Bila notifikasi Optimus Sentinel dimatikan di Settings Windows, alert peringatan dan pesan "Pemantauan drive tidak terhubung" tidak ditampilkan, juga tidak diulang setelah dinyalakan lagi. Alert kritis tetap dicoba lewat ikon.
 - Alert kritis pertama tampil walau Jangan Ganggu aktif. Sesudah itu Windows bertanya apakah notifikasi penting dari Optimus Sentinel diizinkan. Selama belum diizinkan, alert kritis berikutnya hanya menunggu di daftar notifikasi saat Jangan Ganggu aktif. Izinkan di Settings, System, Notifications, Optimus Sentinel. Selama izin itu mati, keterangan ikon menyebutkannya, dan menu ikon punya pilihan "Izinkan alert kritis saat Jangan Ganggu..." yang membuka pengaturan notifikasi Windows. Program mengetahuinya dari nilai registry yang tidak didokumentasikan Microsoft, jadi di versi Windows lain petunjuk ini bisa tidak muncul.
-- Klik alert kritis di daftar notifikasi membuka jendela bila Optimus Sentinel dipasang dengan installer, dan alert itu ditampilkan oleh ikon yang memakai port dan folder data bawaan. Selain itu, hanya klik saat notifikasinya tampil di layar yang pasti membuka jendela, selama ikon berjalan. Hal yang sama berlaku untuk alert yang dikirim versi sebelum ini.
+- Klik di daftar notifikasi membuka jendela bila Optimus Sentinel dipasang dengan installer, dan notifikasi itu ditampilkan oleh ikon yang memakai port dan folder data bawaan. Selain itu, hanya klik saat notifikasinya tampil di layar yang membuka jendela, selama ikon berjalan. Notifikasi lama di daftar, dari versi yang belum mendukung klik ini, juga tidak membuka jendela.
 - Untuk klik itu installer mendaftarkan alamat `optimus-sentinel:`. Situs web atau program lain juga bisa memanggilnya. Yang terjadi hanya jendela Optimus Sentinel terbuka atau tampil di depan; isi alamatnya diabaikan. Bila jendela tidak bisa dibuka lewat alamat ini, tidak ada pesan. Buka dari Start Menu untuk melihat sebabnya.
-- Alert peringatan ikut mematuhi "quiet time", yaitu satu jam pertama setelah akun Windows baru pertama kali masuk; pada jam itu notifikasinya tidak tampil dan tidak diulang. Alert kritis tidak menunggu quiet time.
+- Selama satu jam pertama setelah akun Windows baru pertama kali masuk ("quiet time"), alert peringatan yang tidak bisa ditampilkan dengan cara biasa dan harus lewat ikon tidak tampil dan tidak diulang.
 - Jendela hanya membuka alamat dashboard. Jendela baru, unduhan, bingkai, dan permintaan izin ditolak. Untuk alamat lain halamannya tidak dibuka, tetapi WebView2 bisa sudah mengirim permintaannya sebelum ditolak.
 - Di antara pemeriksaan service dan pembukaan halaman ada jeda beberapa milidetik. Program yang mengambil port tepat pada jeda itu bisa menampilkan halamannya sendiri di jendela, dengan alamat yang sama seperti dashboard. Selama halaman itu terbuka dan service asli kembali memakai port-nya, halaman itu bisa meminta kode sesi lewat aplikasi dan mendapat sesi penuh: membaca semua data dan mengubah pengaturan, termasuk webhook. Token sendiri tidak ikut bocor. F5 atau menutup jendela menyingkirkan halaman itu, tetapi sesi yang sudah didapat berlaku sampai 12 jam, atau sampai service dimulai ulang.
 - Halaman dibuka dalam mode InPrivate, sehingga kunci sesi dan cache tidak tertinggal. WebView2 tetap menyimpan berkas kerjanya di `%LOCALAPPDATA%\OptimusSentinel\webview`.
@@ -284,6 +287,8 @@ systemctl --user enable --now sentinel-notify
 `sentinel open` membuka dashboard di browser. `sentinel notify`, yang dijalankan unit itu, memeriksa alert baru tiap 30 detik:
 
 - Alert info dan alert yang lebih tua dari 7 hari tidak ditampilkan. Keduanya tetap ada di riwayat dashboard.
+- Bila satu alert masuk antrean beberapa kali, misalnya karena pengingat 24 jam, hanya yang terakhir ditampilkan.
+- Alert yang tercatat lebih dari satu jam sebelumnya ditampilkan dengan waktu pencatatannya. Alert itu bisa sudah selesai; keadaannya sekarang ada di dashboard.
 - Lebih dari tiga alert baru sekaligus digabung menjadi satu notifikasi.
 - Bila service tidak bisa dihubungi lebih dari 5 menit, satu notifikasi menyebutkannya.
 - Alert terakhir yang sudah ditampilkan dicatat di `$XDG_STATE_HOME/optimus-sentinel/notify.json`, atau di `~/.local/state` bila variabel itu tidak ada, bersama ID acak database asalnya. Bila database diganti, alert 7 hari terakhir dari database yang baru ditampilkan.
@@ -402,7 +407,7 @@ Di Windows, rahasia webhook hanya bisa dibuka oleh akun yang menyimpannya. Bila 
 
 ### Webhook
 
-Bagian ini untuk `once`. Pada `run`, webhook diatur di halaman Pengaturan dashboard atau lewat API, dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dicoba dikirim ikut dikirim, paling lambat setelah pembacaan drive berikutnya. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
+Bagian ini untuk `once`. Pada `run`, webhook diatur di halaman Pengaturan dashboard atau lewat API, dengan rahasia 16 sampai 512 byte, dan alert yang gagal terkirim dicoba lagi sampai 7 hari. Dashboard tidak menunjukkan apakah kiriman sampai; kegagalan dicatat di `sentineld.log`. Saat webhook pertama kali diatur, semua alert peringatan dan kritis yang masih terbuka dan belum pernah dicoba dikirim ikut dikirim, paling lambat setelah pembacaan drive berikutnya. Bila webhook diganti, alert yang masih menunggu langsung dicoba lagi.
 
 Rahasia untuk tanda tangan HMAC dibaca dari variabel `SENTINEL_WEBHOOK_SECRET`. Tanpa rahasia itu, `--webhook` ditolak. URL harus `https`, kecuali untuk `localhost` dan `127.0.0.1`. Yang dikirim adalah isi alert serta ID, model, dan nomor seri drive.
 
