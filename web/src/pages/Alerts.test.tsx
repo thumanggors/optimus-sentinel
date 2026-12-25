@@ -61,9 +61,9 @@ test("an alert has its severity, state, drive and times as text", async () => {
     ],
   })
   const [first, second, third] = rows().map((r) => r.textContent)
-  for (const part of ["Kritis", "Terbuka", "Skor kesehatan 30, di bawah 40", "Model a/1", "Dibuka20 Des 2026, 09.30", "Selesaibelum", "Terakhir diberitahukan24 Des 2026, 09.30"])
+  for (const part of ["Kritis", "Terbuka", "Skor kesehatan 30, di bawah 40", "Model a/1", "Dibuka20 Des 2026, 09.30", "Selesaibelum", "Terakhir masuk antrean notifikasi24 Des 2026, 09.30"])
     expect(first).toContain(part)
-  for (const part of ["Peringatan", "Sudah dilihat", "Model tidak tersedia", "Terakhir diberitahukanbelum pernah"]) expect(second).toContain(part)
+  for (const part of ["Peringatan", "Sudah dilihat", "Model tidak tersedia", "Terakhir masuk antrean notifikasibelum pernah"]) expect(second).toContain(part)
   for (const part of ["Info", "Drive tidak dikenal", "Selesai18 Des 2026, 10.30"]) expect(third).toContain(part)
   expect(within(rows()[0]!).getByRole("link").getAttribute("href")).toBe("#/drive/a%2F1")
   expect(within(rows()[2]!).queryByRole("link")).toBeNull()

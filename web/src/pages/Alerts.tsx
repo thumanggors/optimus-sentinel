@@ -239,7 +239,7 @@ function Row({ alert, at, drives, asked, onSettled }: RowProps) {
       <dl>
         <Time name="Dibuka" iso={alert.opened_at} />
         <Time name="Selesai" iso={alert.resolved_at} missing="belum" />
-        <Time name="Terakhir diberitahukan" iso={alert.last_notified_at} missing="belum pernah" />
+        <Time name="Terakhir masuk antrean notifikasi" iso={alert.last_notified_at} missing="belum pernah" />
       </dl>
       {state === "open" && (
         <div className="alert-action">

@@ -229,7 +229,13 @@ export function WebhookForm({ webhook, readAt, onChanged }: Props) {
 
 function State({ webhook }: Pick<Props, "webhook">) {
   if (!webhook.configured) return <p>Webhook mati. Alert hanya tercatat di komputer ini.</p>
-  if (webhook.error === null) return <p>Webhook menyala. Alert baru dikirim ke alamat yang tersimpan.</p>
+  if (webhook.error === null)
+    return (
+      <p>
+        Webhook menyala. Program mencoba mengirim alert baru ke alamat yang tersimpan. Halaman ini tidak menunjukkan apakah kiriman sampai; kegagalan
+        dicatat di sentineld.log.
+      </p>
+    )
   return (
     <p className="status">
       <StatusIcon status="attention" />

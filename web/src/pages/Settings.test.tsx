@@ -90,7 +90,8 @@ test("what is being typed is not overwritten by polling, but the rest follows it
   api({ drives: [], interval: 30, webhook: { configured: true, error: null } })
   await pass(minute)
   expect([field(interval).value, field("URL webhook").value, field("Rahasia").value]).toEqual(["2", url, secret])
-  within(region("Webhook")).getByText(/^Webhook menyala/)
+  // It cannot say that alerts arrive: the service does not tell.
+  within(region("Webhook")).getByText(/^Webhook menyala\. Program mencoba .* tidak menunjukkan .* sentineld\.log\.$/)
 })
 
 test("an interval that was not edited follows the service, also after it was saved here", async () => {
