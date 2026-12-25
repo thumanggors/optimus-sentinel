@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -43,6 +44,9 @@ type window struct {
 	view       *view
 	err        error // why the window closed
 
+	cleared  uintptr       // the callback for clear
+	clearing []func(error) // who waits for it, in the order of asking
+
 	mu    sync.Mutex
 	queue []func()
 }
@@ -64,7 +68,8 @@ func Run(o Options) error {
 	if version == "" {
 		return ErrNoRuntime
 	}
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+	// S_FALSE: it was started before on this thread, and counts all the same.
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && !errors.Is(err, syscall.Errno(windows.S_FALSE)) {
 		return fmt.Errorf("COM tidak bisa dimulai: %w", err)
 	}
 	defer windows.CoUninitialize()
@@ -72,6 +77,11 @@ func Run(o Options) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := &window{}
+	w.cleared = newCallback(func(result, _ uintptr) {
+		done := w.clearing[0]
+		w.clearing = w.clearing[1:]
+		done(check(result))
+	})
 	w.view = &view{browser: w, url: o.URL, ctx: ctx, run: w.run, now: time.Now}
 	if err := w.create(o.Title); err != nil {
 		return err
@@ -79,7 +89,9 @@ func Run(o Options) error {
 	if err := w.start(o.DataPath); err != nil {
 		w.close(err)
 	}
-	loop()
+	if err := loop(); err != nil && w.err == nil {
+		return fmt.Errorf("pesan Windows tidak bisa dibaca: %w", err)
+	}
 	return w.err
 }
 
@@ -119,20 +131,26 @@ func (w *window) start(dataPath string) error {
 		err := check(result)
 		if err == nil {
 			err = w.createController(asObject(environment), func(controller *object, err error) {
+				ready := func(err error) {
+					if err != nil {
+						failed(err)
+						return
+					}
+					w.view.open()
+				}
 				if err == nil {
-					err = w.setUp(controller)
+					err = w.setUp(controller, ready)
 				}
 				if err != nil {
 					failed(err)
-					return
 				}
-				w.view.open()
 			})
 		}
 		if err != nil {
 			failed(err)
 		}
 	}))
+	runtime.KeepAlive(folder)
 	if err == nil {
 		err = check(r)
 	}
@@ -169,8 +187,8 @@ func (w *window) createController(environment *object, done func(*object, error)
 }
 
 // setUp prepares the browser before it shows anything. If one of the protections
-// cannot be set, the window does not open.
-func (w *window) setUp(controller *object) error {
+// cannot be set, the window does not open. ready follows only if setUp returns nil.
+func (w *window) setUp(controller *object, ready func(error)) error {
 	const getPage, getSettings, getProfile, addScript = 25, 3, 105, 27
 	page, err := controller.get(getPage)
 	if err != nil {
@@ -216,14 +234,6 @@ func (w *window) setUp(controller *object) error {
 	if err := w.addEvents(controller); err != nil {
 		return err
 	}
-	script, err := windows.UTF16PtrFromString(bindScript)
-	if err != nil {
-		return err
-	}
-	if err := page.call(addScript, uintptr(unsafe.Pointer(script)), 0); err != nil {
-		return err
-	}
-
 	// Shown until a page has drawn something. The bytes are alpha, red, green, blue.
 	const putBackground = 27
 	if err := controller2.call(putBackground, 0xFF|(background>>16&0xFF)<<8|(background>>8&0xFF)<<16|(background&0xFF)<<24); err != nil {
@@ -232,14 +242,21 @@ func (w *window) setUp(controller *object) error {
 	w.controller = controller
 	w.resize()
 	w.focus()
-	return nil
+
+	// Without window.sentinelCode the dashboard would take the window for a browser,
+	// and send secrets without a check of the service.
+	script, err := windows.UTF16PtrFromString(bindScript)
+	if err != nil {
+		return err
+	}
+	return page.call(addScript, uintptr(unsafe.Pointer(script)), newCallback(func(result, _ uintptr) { ready(check(result)) }))
 }
 
 func (w *window) addEvents(controller *object) error {
 	const (
 		addNavigationStarting, addNavigationCompleted, addFrameNavigationStarting = 7, 15, 17
 		addPermissionRequested, addProcessFailed, addMessage, addNewWindow        = 23, 25, 34, 44
-		addDownloadStarting, addMoveFocusRequested                                = 75, 13
+		addDownloadStarting, addMoveFocusRequested, addAcceleratorKey             = 75, 13, 19
 	)
 	page4, err := w.page.as("{20d02d59-6df2-42dc-bd06-f98a694b1302}") // ICoreWebView2_4
 	if err != nil {
@@ -257,12 +274,13 @@ func (w *window) addEvents(controller *object) error {
 			}
 		}),
 		w.page.onEvent(addNavigationCompleted, func(args *object) {
-			const getSuccess, getID = 3, 5
-			var ok int32
+			const getSuccess, getError, getID, canceled = 3, 4, 5, 14
+			var ok, reason int32
 			var id uint64
 			args.call(getSuccess, uintptr(unsafe.Pointer(&ok)))
 			args.call(getID, uintptr(unsafe.Pointer(&id)))
-			w.view.completed(id, ok != 0)
+			args.call(getError, uintptr(unsafe.Pointer(&reason)))
+			w.view.completed(id, ok != 0, reason == canceled)
 		}),
 		w.page.onEvent(addFrameNavigationStarting, yes(8)), // Cancel: the dashboard has no frames
 		w.page.onEvent(addNewWindow, yes(6)),               // Handled, without a window
@@ -280,7 +298,22 @@ func (w *window) addEvents(controller *object) error {
 			var kind int32
 			args.call(getKind, uintptr(unsafe.Pointer(&kind)))
 			if kind == browserExited || kind == rendererExited && !w.view.stopped() {
-				w.run(func() { w.close(errors.New("WebView2 berhenti bekerja. Buka lagi Optimus Sentinel")) })
+				w.quit(errors.New("WebView2 berhenti bekerja. Buka lagi Optimus Sentinel"))
+			}
+		}),
+		// A reload that WebView2 begins aborts the page that is on its way, even though
+		// it is not allowed. So it does not get to see the keys for that.
+		controller.onEvent(addAcceleratorKey, func(args *object) {
+			const getKind, getKey, putHandled, down = 3, 4, 8, 0
+			var kind int32
+			var key uint32
+			args.call(getKind, uintptr(unsafe.Pointer(&kind)))
+			args.call(getKey, uintptr(unsafe.Pointer(&key)))
+			if isReload(key, controlPressed()) {
+				args.call(putHandled, 1)
+				if kind == down {
+					w.run(w.view.reload)
+				}
 			}
 		}),
 		// Tab after the last control goes on with the first one: there is nothing else.
@@ -339,13 +372,17 @@ func (w *window) pass(method int, text string) {
 		err = w.page.call(method, uintptr(unsafe.Pointer(p)))
 	}
 	if err != nil {
-		w.run(func() { w.close(fmt.Errorf("WebView2 tidak menjawab: %w", err)) })
+		w.quit(fmt.Errorf("WebView2 tidak menjawab: %w", err))
 	}
 }
 
 func (w *window) clear(done func(error)) {
 	const clearAll = 12
-	if err := w.profile.call(clearAll, newCallback(func(result, _ uintptr) { done(check(result)) })); err != nil {
+	w.clearing = append(w.clearing, done)
+	if err := w.profile.call(clearAll, w.cleared); err != nil { // then the callback is not called
+		w.clearing = w.clearing[:len(w.clearing)-1]
 		done(err)
 	}
 }
+
+func (w *window) quit(err error) { w.run(func() { w.close(err) }) }

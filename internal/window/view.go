@@ -21,6 +21,12 @@ import (
 const (
 	codeLimit = 9 * time.Second // the page gives up after 10
 	maxAsking = 4               // a page asks for one code at a time, or two
+
+	// Something else, like a reload, can take the place of a page before it is there.
+	// Then it is asked for again, until that has failed too often in a row.
+	maxFailures    = 10
+	showAgainAfter = 200 * time.Millisecond
+	startLimit     = 5 * time.Second
 )
 
 // browser is what view needs of WebView2. Nothing in it waits for the result.
@@ -29,6 +35,7 @@ type browser interface {
 	show(html string)
 	clear(done func(error)) // cookies, caches, service workers and all other data
 	post(json string)       // to the page that is shown
+	quit(error)             // closes the window
 }
 
 // view decides what the window shows. Its methods run on the thread of the window.
@@ -46,7 +53,10 @@ type view struct {
 	waiting bool
 	id      uint64
 
+	page       page   // the local one
 	loaded     bool   // the local page is there
+	redirected bool   // the service, or what took its place, sent the browser elsewhere
+	failures   int    // pages in a row that something else replaced
 	opening    bool   // a dashboard is on its way
 	retried    bool   // because of the button
 	origin     string // of the dashboard that is shown, "" for a local page
@@ -68,18 +78,58 @@ func (v *view) open() {
 }
 
 func (v *view) show(p page) {
+	v.page = p
 	v.expect(true, "", "")
 	v.browser.show(p.html())
 }
 
 func (v *view) expect(local bool, address, origin string) {
 	v.local, v.address, v.origin = local, address, origin
-	v.waiting, v.id, v.loaded = true, 0, false
+	v.waiting, v.id, v.loaded, v.redirected = true, 0, false, false
 	v.generation++
+	v.later(startLimit, func() {
+		if v.waiting { // it never started
+			v.replaced()
+		}
+	})
+}
+
+// later calls f after d, unless another page has been asked for by then.
+func (v *view) later(d time.Duration, f func()) {
+	generation := v.generation
+	time.AfterFunc(d, func() {
+		v.run(func() {
+			if v.generation == generation {
+				f()
+			}
+		})
+	})
+}
+
+// replaced is called when the page that was asked for did not come, for a reason that
+// says nothing about the service.
+func (v *view) replaced() {
+	v.waiting, v.id = false, 0
+	v.failures++
+	switch {
+	case v.local && v.failures > maxFailures:
+		v.browser.quit(errors.New("halaman program tidak bisa dimuat"))
+	case v.local:
+		v.later(showAgainAfter, func() { v.show(v.page) })
+	case v.failures > maxFailures:
+		v.fail(errors.New("pemuatan halaman terus terputus"))
+	default: // the code in the address may have been used
+		v.opening = false
+		v.open()
+	}
 }
 
 func (v *view) connect() {
+	generation := v.generation
 	v.browser.clear(func(err error) {
+		if v.generation != generation {
+			return
+		}
 		if err != nil {
 			v.fail(errors.New("data browser yang lama tidak bisa dihapus"))
 			return
@@ -87,6 +137,9 @@ func (v *view) connect() {
 		go func() {
 			address, err := v.url(v.ctx)
 			v.run(func() {
+				if v.generation != generation {
+					return
+				}
 				if err == nil && origin(address) == "" {
 					err = errors.New("alamat dashboard tidak valid")
 				}
@@ -124,27 +177,42 @@ func (v *view) starting(id uint64, address string) bool {
 		}
 		return mine
 	}
-	// F5. The service has to prove itself for that too.
-	if id != v.id && !v.opening && v.origin != "" && origin(address) == v.origin {
-		v.run(v.open)
+	if id == v.id {
+		v.redirected = true
+	} else if v.origin != "" && origin(address) == v.origin {
+		v.run(v.reload)
 	}
-	return false // also when id is the one that was asked for: that is a redirect
+	return false
 }
 
-func (v *view) completed(id uint64, ok bool) {
+// reload is for F5, and for a page that reloads itself. The service has to prove
+// itself for that too.
+func (v *view) reload() {
+	if !v.local && !v.opening {
+		v.open()
+	}
+}
+
+// completed is told whether a navigation has brought its page, and if not, whether
+// that was because something else took its place.
+func (v *view) completed(id uint64, ok, aborted bool) {
 	if v.waiting || id != v.id {
 		return // one that was not allowed, or has been replaced
 	}
 	switch {
+	case v.local && !ok, aborted && !v.redirected:
+		v.replaced()
 	case v.local:
-		v.loaded = ok
-		if ok && v.opening {
+		v.loaded = true
+		if v.opening {
 			v.connect()
+		} else {
+			v.failures = 0
 		}
 	case !ok:
 		v.fail(client.ErrUnreachable)
 	default:
-		v.opening, v.retried = false, false
+		v.opening, v.retried, v.failures = false, false, 0
 	}
 }
 

@@ -182,7 +182,7 @@ func TestBalloon(t *testing.T) {
 	for _, tc := range []struct {
 		critical bool
 		flags    uint32
-	}{{true, 0x3 | 0x80}, {false, 0x2 | 0x80}} {
+	}{{true, 0x3}, {false, 0x2 | 0x80}} {
 		m := notify.Message{Title: strings.Repeat("j", 100), Body: strings.Repeat("😀", 200), Critical: tc.critical}
 		if err := tr.Notify(m); err != nil {
 			t.Fatal(err)

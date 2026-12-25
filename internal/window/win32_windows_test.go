@@ -31,6 +31,17 @@ func TestRaise(t *testing.T) {
 	}
 }
 
+func TestIsReload(t *testing.T) {
+	for _, tc := range []struct {
+		key           uint32
+		control, want bool
+	}{{0x74, false, true}, {0x74, true, true}, {0xA8, false, true}, {'R', true, true}, {'R', false, false}, {'P', true, false}, {0x73, false, false}} {
+		if isReload(tc.key, tc.control) != tc.want {
+			t.Errorf("%#x, control %v", tc.key, tc.control)
+		}
+	}
+}
+
 func TestPlaced(t *testing.T) {
 	for _, tc := range []struct{ area, want rect }{
 		{rect{0, 0, 1920, 1040}, rect{370, 120, 1550, 920}},

@@ -174,8 +174,8 @@ func (t *Tray) Notify(m notify.Message) error {
 	put(d.infoTitle[:], m.Title)
 	put(d.info[:], m.Body)
 	d.infoFlags = niifWarning | niifRespectQuietTime
-	if m.Critical {
-		d.infoFlags = niifError | niifRespectQuietTime
+	if m.Critical { // cannot wait: what is held back is not shown again
+		d.infoFlags = niifError
 	}
 	if !shellNotify(nimModify, d) {
 		return errors.New("Windows menolak notifikasi")

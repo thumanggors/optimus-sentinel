@@ -72,8 +72,8 @@ type callback struct {
 	invoke  func(a, b uintptr)
 }
 
-// callbacks keeps them from being freed while only WebView2 knows them. They are few,
-// and live as long as the process.
+// callbacks keeps them from being freed while only WebView2 knows them. Each is made
+// once, and lives as long as the process.
 var callbacks []*callback
 
 var (

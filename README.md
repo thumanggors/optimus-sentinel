@@ -165,9 +165,9 @@ Sebelum membuka dashboard, setiap kali F5 ditekan, dan setiap kali sesi diperbar
 
 Batasan:
 
-- Windows yang memutuskan apakah notifikasi tampil. Mode Jangan Ganggu bisa menahannya, juga untuk alert kritis. Program ikut mematuhi "quiet time", yaitu satu jam pertama setelah akun Windows baru pertama kali masuk; notifikasi pada jam itu tidak tampil dan tidak diulang. Alert tetap ada di riwayat dashboard.
+- Windows yang memutuskan apakah notifikasi tampil. Mode Jangan Ganggu bisa menahannya, juga untuk alert kritis. Alert peringatan ikut mematuhi "quiet time", yaitu satu jam pertama setelah akun Windows baru pertama kali masuk; pada jam itu notifikasinya tidak tampil dan tidak diulang. Alert kritis tidak menunggu quiet time. Semua alert tetap ada di riwayat dashboard.
 - Jendela hanya membuka alamat dashboard. Jendela baru, unduhan, bingkai, dan permintaan izin ditolak. Untuk alamat lain halamannya tidak dibuka, tetapi WebView2 bisa sudah mengirim permintaannya sebelum ditolak.
-- Di antara pemeriksaan service dan pembukaan halaman ada jeda beberapa milidetik. Program yang mengambil port tepat pada jeda itu bisa menampilkan halamannya sendiri. Token tidak ikut bocor.
+- Di antara pemeriksaan service dan pembukaan halaman ada jeda beberapa milidetik. Program yang mengambil port tepat pada jeda itu bisa menampilkan halamannya sendiri di jendela, dengan alamat yang sama seperti dashboard. Selama halaman itu terbuka dan service asli kembali memakai port-nya, halaman itu bisa meminta kode sesi lewat aplikasi dan mendapat sesi penuh: membaca semua data dan mengubah pengaturan, termasuk webhook. Token sendiri tidak ikut bocor. F5 atau menutup jendela menyingkirkan halaman itu, tetapi sesi yang sudah didapat berlaku sampai 12 jam, atau sampai service dimulai ulang.
 - Halaman dibuka dalam mode InPrivate, sehingga kunci sesi dan cache tidak tertinggal. WebView2 tetap menyimpan berkas kerjanya di `%LOCALAPPDATA%\OptimusSentinel\webview`.
 
 ## Pasang dengan systemd (Linux)

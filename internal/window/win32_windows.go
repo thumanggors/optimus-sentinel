@@ -36,6 +36,7 @@ var (
 	pFindWindow               = user32.NewProc("FindWindowW")
 	pGetClientRect            = user32.NewProc("GetClientRect")
 	pGetDpiForWindow          = user32.NewProc("GetDpiForWindow")
+	pGetKeyState              = user32.NewProc("GetKeyState")
 	pGetMessage               = user32.NewProc("GetMessageW")
 	pGetMonitorInfo           = user32.NewProc("GetMonitorInfoW")
 	pGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
@@ -87,6 +88,19 @@ func Raise() bool {
 	}
 	setForeground(hwnd)
 	return true
+}
+
+// isReload is about F5 and Ctrl+R, with any other modifier, and the reload key that
+// some keyboards have.
+func isReload(key uint32, control bool) bool {
+	const f5, browserRefresh = 0x74, 0xA8
+	return key == f5 || key == browserRefresh || key == 'R' && control
+}
+
+func controlPressed() bool {
+	const control = 0x11
+	r, _, _ := pGetKeyState.Call(control)
+	return int16(r) < 0
 }
 
 type rect struct{ left, top, right, bottom int32 }
@@ -224,7 +238,7 @@ func (w *window) handle(hwnd uintptr, message uint32, wParam, lParam uintptr) ui
 	return 0
 }
 
-func loop() {
+func loop() error {
 	var msg struct {
 		hwnd           uintptr
 		message        uint32
@@ -234,9 +248,12 @@ func loop() {
 		private        uint32
 	}
 	for {
-		r, _, _ := pGetMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
-		if int32(r) <= 0 {
-			return
+		r, _, err := pGetMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		switch int32(r) {
+		case 0:
+			return nil
+		case -1:
+			return fmt.Errorf("GetMessage: %w", err)
 		}
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 		pDispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
