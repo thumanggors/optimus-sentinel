@@ -292,7 +292,7 @@ func latestReasons(m model.Metrics, failed bool) []Reason {
 
 	if warning&0x02 != 0 {
 		penalize("nvme_temperature", 20, 0,
-			fmt.Sprintf("Peringatan kritis NVMe 0x%02X: drive sendiri melaporkan peringatan suhu", warning))
+			fmt.Sprintf("Drive melaporkan peringatan suhu (kode NVMe 0x%02X)", warning))
 	}
 	if p := m.PercentageUsed; p != nil {
 		points := 0

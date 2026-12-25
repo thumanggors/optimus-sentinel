@@ -151,6 +151,21 @@ func TestStatusBands(t *testing.T) {
 	eq(t, statusFor(nil), Status("unknown"))
 }
 
+func TestTemperatureWarningText(t *testing.T) {
+	m := healthy()
+	m.CriticalWarning = model.Ptr(uint8(0x02))
+	got := Assess(nvme(m))
+	if len(got.Reasons) != 1 || !strings.HasPrefix(got.Reasons[0].Message, "Drive melaporkan peringatan suhu (kode NVMe 0x02)") {
+		t.Errorf("%+v", got.Reasons)
+	}
+	m.CriticalWarning = model.Ptr(uint8(0x1D)) // every other bit
+	for _, r := range Assess(nvme(m)).Reasons {
+		if strings.Contains(r.Message, "suhu") {
+			t.Errorf("%s: %s", r.RuleID, r.Message)
+		}
+	}
+}
+
 func TestReasonDetails(t *testing.T) {
 	m := healthy()
 	m.SmartPassed = model.Ptr(false)
