@@ -49,8 +49,9 @@ const (
 	niifError            = 0x03
 	niifRespectQuietTime = 0x80
 
-	menuOpen = 1
-	menuQuit = 2
+	menuOpen  = 1
+	menuQuit  = 2
+	menuAllow = 3
 
 	retryMilliseconds = 2000
 )
@@ -98,11 +99,17 @@ func shorten(text string, limit int) []uint16 {
 	return units
 }
 
-// Tray is the icon. Set the fields before Run. OnOpen and OnQuit run on the thread
-// of the icon and must not wait. OnQuit should end the context of Run.
+// Tray is the icon. Set the fields before Run. OnOpen, OnQuit and OnAllow run on the
+// thread of the icon and must not wait. OnQuit should end the context of Run. OnAllow
+// should show where the user can let critical alerts through.
 type Tray struct {
-	Tooltip        string
-	OnOpen, OnQuit func()
+	Tooltip                 string
+	OnOpen, OnQuit, OnAllow func()
+
+	// Link says that an address of Scheme opens the same window as OnOpen. A click on a
+	// critical alert then works from the notification list too, also after this process
+	// has ended. Without it, only a click on the screen is certain to reach OnOpen.
+	Link bool
 
 	hwnd           uintptr // set by Run before anything else uses it
 	taskbarCreated uint32
@@ -275,11 +282,13 @@ func (t *Tray) clicked(hwnd, position, event uintptr) {
 	case ninSelect, ninKeySelect, ninBalloonClick:
 		t.OnOpen()
 	case wmContextMenu:
-		switch showMenu(hwnd, int(int16(position)), int(int16(position>>16))) {
+		switch showMenu(hwnd, int(int16(position)), int(int16(position>>16)), UrgentBlocked()) {
 		case menuOpen:
 			t.OnOpen()
 		case menuQuit:
 			t.OnQuit()
+		case menuAllow:
+			t.OnAllow()
 		}
 	}
 }

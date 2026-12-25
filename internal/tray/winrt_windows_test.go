@@ -32,9 +32,9 @@ func apartment(t *testing.T) {
 	t.Cleanup(leave)
 }
 
-func documentText(t *testing.T, m notify.Message) string {
+func documentText(t *testing.T, m notify.Message, link bool) string {
 	t.Helper()
-	doc, err := toastDocument(m)
+	doc, err := toastDocument(m, link)
 	if err != nil {
 		t.Fatalf("%v: %v", m, err)
 	}
@@ -69,7 +69,7 @@ func TestTextNeverBecomesXML(t *testing.T) {
 		{"😀 é", "😀 é"},
 		{long, long},
 	} {
-		got := documentText(t, notify.Message{Title: tc.in, Body: tc.in, Critical: true})
+		got := documentText(t, notify.Message{Title: tc.in, Body: tc.in, Critical: true}, true)
 		var doc struct {
 			XMLName  xml.Name `xml:"toast"`
 			Scenario string   `xml:"scenario,attr"`
@@ -109,6 +109,27 @@ func TestTextNeverBecomesXML(t *testing.T) {
 	}
 }
 
+// Without the link a click may only go to this process, never to the installed program.
+func TestLinkOfAToast(t *testing.T) {
+	apartment(t)
+	for link, want := range map[bool][]xml.Attr{
+		false: {{Name: xml.Name{Local: "scenario"}, Value: "urgent"}},
+		true: {{Name: xml.Name{Local: "scenario"}, Value: "urgent"},
+			{Name: xml.Name{Local: "activationType"}, Value: "protocol"},
+			{Name: xml.Name{Local: "launch"}, Value: "optimus-sentinel:open"}},
+	} {
+		var toast struct {
+			Attrs []xml.Attr `xml:",any,attr"`
+		}
+		if err := xml.Unmarshal([]byte(documentText(t, critical, link)), &toast); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(toast.Attrs, want) {
+			t.Errorf("link %v: %v", link, toast.Attrs)
+		}
+	}
+}
+
 func TestToastText(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"abcdefgh", "abcdefgh"}, {"abcdefghi", "abcdefg…"}, {"abcdef😀x", "abcdef…"}, {"", ""},
@@ -128,7 +149,7 @@ func TestHandlersLiveAsLongAsTheToast(t *testing.T) {
 		return n
 	}
 	before := count()
-	toast, err := newToast(critical, func() {}, func() {})
+	toast, err := newToast(critical, false, func() {}, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +273,7 @@ func TestKeptToasts(t *testing.T) {
 	before := count()
 	var last *urgentToast
 	for range keptToasts + 3 {
-		toast, err := newToast(critical, func() {}, func() {})
+		toast, err := newToast(critical, false, func() {}, func() {})
 		if err != nil {
 			t.Fatal(err)
 		}

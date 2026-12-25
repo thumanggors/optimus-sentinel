@@ -66,6 +66,15 @@ Source: "{#BuildDir}\LISENSI-PIHAK-KETIGA.txt"; DestDir: "{app}"; Flags: ignorev
 Name: "{commonprograms}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; WorkingDir: "{app}"; AppUserModelID: "OptimusSentinel.OptimusSentinel"
 Name: "{commonstartup}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; Parameters: "tray"; WorkingDir: "{app}"
 
+[Registry]
+; A click on a critical alert opens an address of this scheme, the Scheme of internal/tray.
+; Any website can do that too, so the command has no "%1": the program gets no address, and
+; it ignores everything after "link" if one comes nevertheless. The tray compares the
+; command with its own path, see linkOpensThis in cmd/sentinel.
+Root: HKLM; Subkey: "Software\Classes\optimus-sentinel"; ValueType: string; ValueData: "URL:Optimus Sentinel"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\optimus-sentinel"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKLM; Subkey: "Software\Classes\optimus-sentinel\shell\open\command"; ValueType: string; ValueData: """{app}\sentinel.exe"" link"
+
 [Run]
 Filename: "{app}\sentinel.exe"; WorkingDir: "{app}"; Description: "Buka Optimus Sentinel"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: Succeeded
 

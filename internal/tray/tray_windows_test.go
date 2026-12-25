@@ -76,6 +76,7 @@ type desktop struct {
 	timer   bool
 	destroy int
 	menu    uintptr
+	offered bool // the menu had the entry about the permission
 }
 
 // setup replaces every call to Windows and returns a tray whose window is there.
@@ -90,12 +91,16 @@ func setup(t *testing.T) (*Tray, *desktop, *[]string) {
 	replace(t, &endMenu, func() {})
 	replace(t, &loadIcon, func(uintptr) uintptr { return 5 })
 	replace(t, &destroyIcon, func(uintptr) {})
-	replace(t, &showMenu, func(uintptr, int, int) uintptr { return d.menu })
-	replace(t, &prepareToast, func(notify.Message, func(), func()) (*preparedToast, error) { return nil, errors.New("no toasts") })
+	replace(t, &showMenu, func(_ uintptr, _, _ int, blocked bool) uintptr { d.offered = blocked; return d.menu })
+	replace(t, &urgentSetting, func() (uint64, error) { return 1, nil })
+	replace(t, &prepareToast, func(notify.Message, bool, func(), func()) (*preparedToast, error) {
+		return nil, errors.New("no toasts")
+	})
 	replace(t, &defWindowProc, func(uintptr, uint32, uintptr, uintptr) uintptr { return 77 })
 	var events []string
 	tr := &Tray{Tooltip: "Optimus Sentinel",
-		OnOpen: func() { events = append(events, "open") }, OnQuit: func() { events = append(events, "quit") }}
+		OnOpen: func() { events = append(events, "open") }, OnQuit: func() { events = append(events, "quit") },
+		OnAllow: func() { events = append(events, "allow") }}
 	tr.hwnd, tr.taskbarCreated = 9, 0xC123
 	return tr, d, &events
 }
@@ -233,6 +238,7 @@ func TestClicks(t *testing.T) {
 		{ninBalloonClick, 0, "open"},
 		{wmContextMenu, menuOpen, "open"},
 		{wmContextMenu, menuQuit, "quit"},
+		{wmContextMenu, menuAllow, "allow"},
 		{wmContextMenu, 0, ""},
 		{mouseMove, 0, ""},
 		{balloonShow, 0, ""},
@@ -246,11 +252,41 @@ func TestClicks(t *testing.T) {
 	}
 }
 
+func TestMissingPermission(t *testing.T) {
+	tr, d, _ := setup(t)
+	for _, tc := range []struct {
+		value   uint64
+		err     error
+		blocked bool
+	}{
+		{0, nil, true},
+		{1, nil, false}, // read again: the user has allowed it since
+		{2, nil, false},
+		{0, errors.New("no value"), false},
+	} {
+		urgentSetting = func() (uint64, error) { return tc.value, tc.err }
+		tr.handle(9, wmIcon, 0, wmContextMenu)
+		if UrgentBlocked() != tc.blocked || d.offered != tc.blocked {
+			t.Errorf("%d, %v: blocked %v, in the menu %v", tc.value, tc.err, UrgentBlocked(), d.offered)
+		}
+	}
+}
+
+func TestMenuEntries(t *testing.T) {
+	open, allow, quit := entry{menuOpen, "Buka Optimus Sentinel"}, entry{menuAllow, "Izinkan alert kritis saat Jangan Ganggu..."}, entry{menuQuit, "Keluar"}
+	if got := entries(false); !slices.Equal(got, []entry{open, quit}) {
+		t.Errorf("%v", got)
+	}
+	if got := entries(true); !slices.Equal(got, []entry{open, allow, quit}) {
+		t.Errorf("%v", got)
+	}
+}
+
 // The coordinates are signed: a display can be to the left of the primary one.
 func TestMenuPosition(t *testing.T) {
 	tr, _, _ := setup(t)
 	var x, y int
-	showMenu = func(_ uintptr, a, b int) uintptr { x, y = a, b; return 0 }
+	showMenu = func(_ uintptr, a, b int, _ bool) uintptr { x, y = a, b; return 0 }
 	tr.handle(9, wmIcon, 0xFFF6_0000|0xFFFB, wmContextMenu)
 	if x != -5 || y != -10 {
 		t.Error(x, y)

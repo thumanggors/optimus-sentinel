@@ -26,6 +26,9 @@ const (
 	defaultPort = 47800
 	pollEvery   = 30 * time.Second
 
+	// linkCommand is what the installer registers for the URL scheme of the toasts.
+	linkCommand = "link"
+
 	exitFailed = 1
 	exitUsage  = 2
 )
@@ -78,6 +81,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if name, args = args[0], args[1:]; name == "" {
 			return misuse("perintah tidak dikenal")
 		}
+	}
+	if name == linkCommand { // from any website: whatever else is there has no meaning
+		args = nil
 	}
 
 	fs := flag.NewFlagSet("sentinel", flag.ContinueOnError)

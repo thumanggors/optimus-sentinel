@@ -54,9 +54,12 @@ const (
 
 	// Nothing from outside may ever be put into this text: the document gets the title
 	// and the body afterwards, as text.
-	toastXML = `<toast scenario="urgent"><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>`
+	toastXML     = `<toast scenario="urgent">` + toastVisual
+	linkToastXML = `<toast scenario="urgent" activationType="protocol" launch="` + Scheme + `:open">` + toastVisual
+	toastVisual  = `<visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>`
 
-	// Windows refuses a document of more than 5 KB, and '&' takes five bytes.
+	// With these a document stays below 5 KB, also if every character is a '&', which
+	// takes five bytes. That is the limit for tiles; none is documented for toasts.
 	maxToastTitle = 128
 	maxToastBody  = 512
 
@@ -171,16 +174,17 @@ var (
 		Data4: [8]byte{0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}}
 
 	handlerMethods = [4]uintptr{
-		windows.NewCallback(func(h *handler, id *windows.GUID, out **handler) uintptr {
+		// out is memory of Windows, where Go must not store what it takes for a pointer.
+		windows.NewCallback(func(h *handler, id *windows.GUID, out *uintptr) uintptr {
 			if out == nil {
 				return uintptr(windows.E_POINTER)
 			}
 			if *id != iidUnknown && *id != iidAgile && *id != h.id {
-				*out = nil
+				*out = 0
 				return uintptr(windows.E_NOINTERFACE)
 			}
 			h.refs.Add(1)
-			*out = h
+			*out = uintptr(unsafe.Pointer(h))
 			return 0
 		}),
 		windows.NewCallback(func(h *handler) uintptr { return uintptr(h.refs.Add(1)) }),
@@ -310,8 +314,8 @@ func toastText(s string, limit int) []uint16 {
 	}, s), limit)
 }
 
-// toastDocument returns an IXmlDocument.
-func toastDocument(m notify.Message) (*object, error) {
+// toastDocument returns an IXmlDocument. For link see Tray.Link.
+func toastDocument(m notify.Message, link bool) (*object, error) {
 	var made *object
 	err := withString(units("Windows.Data.Xml.Dom.XmlDocument"), func(h uintptr) error {
 		r, _, _ := pRoActivateInstance.Call(h, uintptr(unsafe.Pointer(&made)))
@@ -326,7 +330,11 @@ func toastDocument(m notify.Message) (*object, error) {
 		return nil, err
 	}
 	defer io.release()
-	if err := withString(units(toastXML), func(h uintptr) error { return io.call(docIOLoad, h) }); err != nil {
+	text := toastXML
+	if link {
+		text = linkToastXML
+	}
+	if err := withString(units(text), func(h uintptr) error { return io.call(docIOLoad, h) }); err != nil {
 		return nil, err
 	}
 	doc, err := made.as(iidDocument)
@@ -391,8 +399,8 @@ func (t *urgentToast) drop() {
 	t.release()
 }
 
-func newToast(m notify.Message, clicked, failed func()) (*urgentToast, error) {
-	doc, err := toastDocument(m)
+func newToast(m notify.Message, link bool, clicked, failed func()) (*urgentToast, error) {
+	doc, err := toastDocument(m, link)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +441,7 @@ func keep(toast *urgentToast) {
 
 // prepareUrgent does everything that comes before showing a toast. The caller has
 // locked the thread and stays on it until close.
-func prepareUrgent(m notify.Message, clicked, failed func()) (*preparedToast, error) {
+func prepareUrgent(m notify.Message, link bool, clicked, failed func()) (*preparedToast, error) {
 	if build := windows.RtlGetVersion().BuildNumber; build < urgentBuild {
 		return nil, fmt.Errorf("Windows build %d belum mengenal notifikasi penting", build)
 	}
@@ -446,7 +454,7 @@ func prepareUrgent(m notify.Message, clicked, failed func()) (*preparedToast, er
 		leave()
 		return nil, err
 	}
-	toast, err := newToast(m, clicked, failed)
+	toast, err := newToast(m, link, clicked, failed)
 	if err != nil {
 		notifier.release()
 		leave()

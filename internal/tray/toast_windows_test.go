@@ -19,6 +19,7 @@ var critical = notify.Message{Title: "Kritis: Drive", Body: "Sektor rusak", Crit
 type toasts struct {
 	shown, hidden, closed int
 	message               notify.Message
+	link                  bool
 	clicked, failed       func()
 	showErr               error
 	inPrepare, inShow     func()
@@ -36,8 +37,8 @@ func setupToasts(t *testing.T) (*Tray, *desktop, *toasts, *[]string) {
 		defer w.mu.Unlock()
 		w.posted = append(w.posted, message)
 	})
-	replace(t, &prepareToast, func(m notify.Message, clicked, failed func()) (*preparedToast, error) {
-		w.message, w.clicked, w.failed = m, clicked, failed
+	replace(t, &prepareToast, func(m notify.Message, link bool, clicked, failed func()) (*preparedToast, error) {
+		w.message, w.link, w.clicked, w.failed = m, link, clicked, failed
 		w.inPrepare()
 		return &preparedToast{
 			show:  func() error { w.inShow(); w.shown++; return w.showErr },
@@ -86,7 +87,7 @@ func TestNoToastBeforeTheIconIsReady(t *testing.T) {
 func TestBalloonInsteadOfTheToast(t *testing.T) {
 	for name, breakIt := range map[string]func(*toasts){
 		"prepare": func(*toasts) {
-			prepareToast = func(notify.Message, func(), func()) (*preparedToast, error) { return nil, errors.New("x") }
+			prepareToast = func(notify.Message, bool, func(), func()) (*preparedToast, error) { return nil, errors.New("x") }
 		},
 		"show":                  func(w *toasts) { w.showErr = errors.New("x") },
 		"failed event and show": func(w *toasts) { w.inShow = func() { w.failed() }; w.showErr = errors.New("x") },
@@ -169,6 +170,16 @@ func TestClickOnAToast(t *testing.T) {
 	}
 }
 
+func TestToastWithALink(t *testing.T) {
+	for _, link := range []bool{false, true} {
+		tr, _, w, _ := setupToasts(t)
+		tr.Link = link
+		if err := tr.Notify(critical); err != nil || w.link != link {
+			t.Errorf("%v: %v, link %v", link, err, w.link)
+		}
+	}
+}
+
 func TestToastThatHangs(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -235,7 +246,7 @@ func TestQuittingDoesNotWaitForAToast(t *testing.T) {
 
 // Windows shows toasts only for the id that the shortcut in the Start Menu has. The one
 // in Startup must not have it: a click could then start the tray in place of the window.
-func TestInstallerHasTheSameID(t *testing.T) {
+func TestInstallerHasTheSameIDs(t *testing.T) {
 	if len(AppID) > 128 || strings.Contains(AppID, " ") {
 		t.Error("no valid AppUserModelID")
 	}
@@ -251,5 +262,15 @@ func TestInstallerHasTheSameID(t *testing.T) {
 	}
 	if startup := line("commonstartup"); startup == "" || strings.Contains(startup, "AppUserModelID") {
 		t.Errorf("Startup: %q", startup)
+	}
+
+	keys := regexp.MustCompile(`(?m)^Root: HKLM; Subkey: "Software\\Classes\\([^"\\]*)`).FindAllStringSubmatch(string(data), -1)
+	if len(keys) != 3 {
+		t.Errorf("%d registry entries", len(keys))
+	}
+	for _, key := range keys {
+		if key[1] != Scheme {
+			t.Errorf("the installer registers %q", key[1])
+		}
 	}
 }

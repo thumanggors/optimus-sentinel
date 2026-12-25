@@ -13,6 +13,10 @@ import (
 // from there, and takes the name of the sender from the shortcut.
 const AppID = "OptimusSentinel.OptimusSentinel"
 
+// Scheme is the URL scheme that the installer registers. An address of it opens the
+// window, whatever else it says.
+const Scheme = "optimus-sentinel"
+
 // toastTimeout is how long a critical alert may wait for the toast. The first one
 // after logon can take a while.
 const toastTimeout = 10 * time.Second
@@ -46,7 +50,7 @@ func (t *Tray) toast(m notify.Message) bool {
 	failed := func() {
 		if by.Swap(byBalloon) != byBalloon {
 			t.mu.Lock()
-			t.late = append(t.late, m)
+			t.late = append(t.late, m) // lost if the tray ends before the balloon is out
 			t.mu.Unlock()
 			postMessage(t.hwnd, wmLate)
 		}
@@ -57,7 +61,7 @@ func (t *Tray) toast(m notify.Message) bool {
 		defer t.toasting.Store(false) // before done: the next message may come at once
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		p, err := prepareToast(m, clicked, failed)
+		p, err := prepareToast(m, t.Link, clicked, failed)
 		if err != nil {
 			return
 		}
@@ -66,7 +70,7 @@ func (t *Tray) toast(m notify.Message) bool {
 			return
 		}
 		if !by.CompareAndSwap(undecided, byToast) { // too late: the user has the balloon
-			p.hide()
+			p.hide() // until then both can be on the screen
 		}
 	}()
 	timeout := time.NewTimer(toastTimeout)

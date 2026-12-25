@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -66,6 +67,20 @@ var (
 	defWindowProc = func(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		r, _, _ := pDefWindowProc.Call(hwnd, uintptr(message), wParam, lParam)
 		return r
+	}
+
+	// urgentSetting reads the switch for important notifications of this program in the
+	// Settings of Windows. The value is not documented. On Windows 11 build 26300 it was 0
+	// after the first urgent toast, and 1 after the user had allowed them.
+	urgentSetting = func() (uint64, error) {
+		k, err := registry.OpenKey(registry.CURRENT_USER,
+			`Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\`+AppID, registry.QUERY_VALUE)
+		if err != nil {
+			return 0, err
+		}
+		defer k.Close()
+		value, _, err := k.GetIntegerValue("AllowUrgentNotifications")
+		return value, err
 	}
 )
 
@@ -155,16 +170,37 @@ func load(hwnd uintptr) uintptr {
 	return icon
 }
 
-func menu(hwnd uintptr, x, y int) uintptr {
+// UrgentBlocked tells whether Windows keeps critical alerts in the notification list
+// while Do Not Disturb is on, because the user has not allowed them yet. Without a clear
+// answer it is false.
+func UrgentBlocked() bool {
+	value, err := urgentSetting()
+	return err == nil && value == 0
+}
+
+type entry struct {
+	id   uintptr
+	text string
+}
+
+func entries(blocked bool) []entry {
+	list := []entry{{menuOpen, "Buka Optimus Sentinel"}}
+	if blocked {
+		list = append(list, entry{menuAllow, "Izinkan alert kritis saat Jangan Ganggu..."})
+	}
+	return append(list, entry{menuQuit, "Keluar"})
+}
+
+func menu(hwnd uintptr, x, y int, blocked bool) uintptr {
 	const rightButton, noNotify, returnCommand = 0x02, 0x80, 0x100
 	m, _, _ := pCreatePopupMenu.Call()
 	if m == 0 {
 		return 0
 	}
 	defer pDestroyMenu.Call(m)
-	for i, text := range []string{menuOpen - 1: "Buka Optimus Sentinel", menuQuit - 1: "Keluar"} {
-		p, _ := windows.UTF16PtrFromString(text)
-		pAppendMenu.Call(m, 0, uintptr(i+1), uintptr(unsafe.Pointer(p)))
+	for _, e := range entries(blocked) {
+		p, _ := windows.UTF16PtrFromString(e.text)
+		pAppendMenu.Call(m, 0, e.id, uintptr(unsafe.Pointer(p)))
 	}
 	pSetMenuDefaultItem.Call(m, menuOpen, 0)
 	// Without these two a click elsewhere does not close the menu.

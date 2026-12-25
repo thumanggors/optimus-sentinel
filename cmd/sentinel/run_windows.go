@@ -9,14 +9,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"optimus-sentinel/internal/client"
 	"optimus-sentinel/internal/notify"
+	"optimus-sentinel/internal/platform"
 	"optimus-sentinel/internal/tray"
 	"optimus-sentinel/internal/window"
 )
@@ -39,7 +42,7 @@ const (
 	otherWindowLimit = 10 * time.Second
 )
 
-var commands = map[string]command{"": openWindow, "tray": showTray}
+var commands = map[string]command{"": openWindow, "tray": showTray, linkCommand: openLink}
 
 var errTaken = errors.New("sudah berjalan")
 
@@ -52,6 +55,38 @@ var (
 	runWindow   = window.Run
 	runTray     = (*tray.Tray).Run
 	tell        = messageBox
+
+	urgentBlocked = tray.UrgentBlocked
+
+	// registeredCommand returns what Windows starts for an address of scheme.
+	registeredCommand = func(scheme string) (string, error) {
+		k, err := registry.OpenKey(registry.CLASSES_ROOT, scheme, registry.QUERY_VALUE)
+		if err != nil {
+			return "", err
+		}
+		defer k.Close()
+		if _, _, err := k.GetStringValue("URL Protocol"); err != nil { // not a scheme without it
+			return "", err
+		}
+		command, err := registry.OpenKey(k, `shell\open\command`, registry.QUERY_VALUE)
+		if err != nil {
+			return "", err
+		}
+		defer command.Close()
+		s, _, err := command.GetStringValue("")
+		return s, err
+	}
+
+	// openSettings needs a thread that stays and has a message loop, as that of the icon.
+	openSettings = func() error {
+		// ShellExecute wants COM. It may go on after the call, so COM stays initialised.
+		windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE)
+		address, err := windows.UTF16PtrFromString("ms-settings:notifications")
+		if err != nil {
+			return err
+		}
+		return windows.ShellExecute(0, nil, address, nil, nil, windows.SW_SHOWNORMAL)
+	}
 
 	// allowForeground passes the right to the foreground, which a click gave to this
 	// process, on to the next one.
@@ -70,15 +105,25 @@ var (
 )
 
 func openWindow(ctx context.Context, o options, _, _ io.Writer) int {
-	// Only a build with a console gets here. There is nothing to save.
-	defer context.AfterFunc(ctx, func() { os.Exit(exitFailed) })()
-	identify()
-
 	if !isTaken(trayMutex) { // of two that start now, the mutex keeps one
 		if err := start(append([]string{"tray"}, o.args()...)...); err != nil {
 			tell("Notifikasi alert tidak bisa dimulai. " + err.Error())
 		}
 	}
+	return showWindow(ctx, o, tell)
+}
+
+// openLink runs after a click on a critical alert, but any website or program can cause
+// it too. So it only shows the window: no message, and no tray that the user has ended.
+func openLink(ctx context.Context, o options, _, _ io.Writer) int {
+	return showWindow(ctx, o, func(string) {})
+}
+
+func showWindow(ctx context.Context, o options, tell func(string)) int {
+	// Only a build with a console gets here. There is nothing to save.
+	defer context.AfterFunc(ctx, func() { os.Exit(exitFailed) })()
+	identify()
+
 	release, err := claimWindow()
 	if err != nil {
 		tell(err.Error())
@@ -124,6 +169,20 @@ func claimWindow() (release func(), err error) {
 	}
 }
 
+// linkOpensThis tells whether a link of the toasts opens the window that a tray with
+// the options o belongs to: the link always starts the installed program without options.
+func linkOpensThis(o options) bool {
+	if o.port != defaultPort || o.data != platform.DefaultDataDir() {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	command, err := registeredCommand(tray.Scheme)
+	return err == nil && strings.EqualFold(command, `"`+exe+`" `+linkCommand)
+}
+
 func showTray(ctx context.Context, o options, _, _ io.Writer) int {
 	release, err := claim(trayMutex)
 	if errors.Is(err, errTaken) {
@@ -140,10 +199,15 @@ func showTray(ctx context.Context, o options, _, _ io.Writer) int {
 	ctx, quit := context.WithCancel(ctx)
 	defer quit()
 
-	t := &tray.Tray{OnQuit: quit, OnOpen: func() {
+	t := &tray.Tray{OnQuit: quit, Link: linkOpensThis(o), OnOpen: func() {
 		allowForeground()
 		if err := start(o.args()...); err != nil {
 			go tell("Jendela tidak bisa dibuka. " + err.Error())
+		}
+	}, OnAllow: func() {
+		allowForeground()
+		if err := openSettings(); err != nil {
+			go tell("Pengaturan Windows tidak bisa dibuka. " + err.Error())
 		}
 	}}
 	p := &notify.Poller{Source: o.client(), Show: t.Notify, StatePath: state, Now: time.Now}
@@ -168,10 +232,17 @@ func showTray(ctx context.Context, o options, _, _ io.Writer) int {
 }
 
 func tooltip(p *notify.Poller) string {
-	if p.Connected() {
+	var problems []string
+	if !p.Connected() {
+		problems = append(problems, "tidak terhubung")
+	}
+	if urgentBlocked() {
+		problems = append(problems, "alert kritis belum diizinkan saat Jangan Ganggu")
+	}
+	if len(problems) == 0 {
 		return appName
 	}
-	return appName + ": tidak terhubung"
+	return appName + ": " + strings.Join(problems, ", ")
 }
 
 // args returns the options for another process of this program.

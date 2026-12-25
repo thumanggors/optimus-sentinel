@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"optimus-sentinel/internal/notify"
+	"optimus-sentinel/internal/platform"
 	"optimus-sentinel/internal/session"
 	"optimus-sentinel/internal/tray"
 	"optimus-sentinel/internal/window"
@@ -32,6 +35,9 @@ type desktop struct {
 	told     []string
 
 	identified int
+	settings   int // times that the settings of Windows were opened
+	blocked    bool
+	command    string // what Windows runs for a link; an error if empty
 }
 
 func setup(t *testing.T) *desktop {
@@ -60,6 +66,14 @@ func setup(t *testing.T) *desktop {
 	})
 	replace(t, &allowForeground, func() {})
 	replace(t, &identify, func() { d.identified++ })
+	replace(t, &openSettings, func() error { d.settings++; return nil })
+	replace(t, &urgentBlocked, func() bool { return d.blocked })
+	replace(t, &registeredCommand, func(scheme string) (string, error) {
+		if scheme != tray.Scheme || d.command == "" {
+			return "", errors.New("not registered")
+		}
+		return d.command, nil
+	})
 	replace(t, &tell, func(text string) { d.told = append(d.told, text) })
 	return d
 }
@@ -202,6 +216,7 @@ func TestTrayWaitsForTheService(t *testing.T) {
 			t.Error("stopped")
 		}
 		tr.OnOpen()
+		tr.OnAllow()
 		tr.OnQuit()
 		<-ctx.Done()
 		return nil
@@ -214,5 +229,125 @@ func TestTrayWaitsForTheService(t *testing.T) {
 	}
 	if len(d.started) != 1 || !slices.Equal(d.started[0], []string{"--port", port, "--data", data}) {
 		t.Errorf("started %q", d.started)
+	}
+	if d.settings != 1 || d.trays[0].Link {
+		t.Errorf("settings opened %d times, link %v", d.settings, d.trays[0].Link)
+	}
+}
+
+// Any website can start this. Whatever comes with it, only the window follows.
+func TestLink(t *testing.T) {
+	for _, args := range [][]string{
+		{"link"},
+		{"link", "optimus-sentinel:open"},
+		{"link", "optimus-sentinel:x", "--port", "1", "--data", `C:\lain`},
+		{"link", "--port", "1"},
+		{"link", "tray"},
+		{"link", "--help"},
+		{"link", "--version", ""},
+	} {
+		d := setup(t)
+		var got options
+		replace(t, &commands, map[string]command{"link": func(ctx context.Context, o options, out, errOut io.Writer) int {
+			got = o
+			return openLink(ctx, o, out, errOut)
+		}})
+		if code := invoke(t, args...); code != 0 || len(d.windows) != 1 || len(d.started) != 0 || len(d.told) != 0 || d.identified != 1 {
+			t.Errorf("%q: code %d, %+v", args, code, d)
+		}
+		if got != (options{defaultPort, platform.DefaultDataDir()}) {
+			t.Errorf("%q: %+v", args, got)
+		}
+
+		d = setup(t)
+		d.taken[windowMutex], d.visible = true, true
+		if code := invoke(t, args...); code != 0 || d.raised != 1 || len(d.windows) != 0 || len(d.started) != 0 {
+			t.Errorf("%q with a window: code %d, %+v", args, code, d)
+		}
+	}
+}
+
+func TestLinkIsQuiet(t *testing.T) {
+	d := setup(t)
+	d.windErr = window.ErrNoRuntime
+	if code := invoke(t, "link"); code != 1 || len(d.told) != 0 {
+		t.Errorf("code %d, told %q", code, d.told)
+	}
+	d = setup(t)
+	d.taken[windowMutex] = true
+	synctest.Test(t, func(t *testing.T) {
+		if code := invoke(t, "link"); code != 1 || len(d.told) != 0 {
+			t.Errorf("code %d, told %q", code, d.told)
+		}
+	})
+}
+
+func TestWhenToastsHaveALink(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	std := options{defaultPort, platform.DefaultDataDir()}
+	ours := `"` + exe + `" link`
+	for _, tc := range []struct {
+		name    string
+		o       options
+		command string
+		want    bool
+	}{
+		{"installed", std, ours, true},
+		{"another case", std, strings.ToUpper(`"`+exe+`"`) + " link", true},
+		{"not registered", std, "", false},
+		{"another program", std, `"C:\Program Files\OptimusSentinel\sentinel.exe" link`, false},
+		{"another command", std, `"` + exe + `"`, false},
+		{"with the address", std, ours + ` "%1"`, false},
+		{"another port", options{47821, std.data}, ours, false},
+		{"another folder", options{std.port, t.TempDir()}, ours, false},
+	} {
+		setup(t).command = tc.command
+		if got := linkOpensThis(tc.o); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+// The installer writes what linkOpensThis expects, and never the address.
+func TestInstallerRegistersTheLink(t *testing.T) {
+	data, err := os.ReadFile("../../packaging/windows/setup.iss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`Root: HKLM; Subkey: "Software\Classes\` + tray.Scheme + `"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""`,
+		`Root: HKLM; Subkey: "Software\Classes\` + tray.Scheme + `\shell\open\command"; ValueType: string; ValueData: """{app}\sentinel.exe"" ` + linkCommand + `"`,
+		`Flags: uninsdeletekey`,
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("not in setup.iss: %s", want)
+		}
+	}
+}
+
+func TestTooltip(t *testing.T) {
+	d := setup(t)
+	connected := poller(t, func() error { return nil })
+	if err := connected.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lost := poller(t, func() error { return errors.New("x") })
+	for _, tc := range []struct {
+		p       *notify.Poller
+		blocked bool
+		want    string
+	}{
+		{connected, false, "Optimus Sentinel"},
+		{lost, false, "Optimus Sentinel: tidak terhubung"},
+		{connected, true, "Optimus Sentinel: alert kritis belum diizinkan saat Jangan Ganggu"},
+		{lost, true, "Optimus Sentinel: tidak terhubung, alert kritis belum diizinkan saat Jangan Ganggu"},
+	} {
+		d.blocked = tc.blocked
+		if got := tooltip(tc.p); got != tc.want || len(got) > 127 { // the limit of Windows
+			t.Errorf("%q", got)
+		}
 	}
 }
