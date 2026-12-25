@@ -5,8 +5,10 @@ const storageKey = "sentinel-session"
 
 declare global {
   interface Window {
-    // Set by the desktop app. It returns a new code for POST /api/session.
-    sentinelCode?: () => Promise<string>
+    // Set by the desktop app. It returns a new code for POST /api/session, or null
+    // when its account cannot read the token. It rejects when the service cannot be
+    // reached or has not proven to be the real one.
+    sentinelCode?: () => Promise<string | null>
   }
 }
 
@@ -78,7 +80,7 @@ async function renewWithApp(): Promise<boolean> {
     try {
       return await ask()
     } catch {
-      return null
+      throw disconnected()
     }
   })
   return code !== null && exchange(code)

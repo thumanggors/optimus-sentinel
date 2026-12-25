@@ -2,7 +2,7 @@
 
 Pemantau kesehatan SSD dan HDD. Program membaca data SMART lewat `smartctl`, menyimpan histori di SQLite, lalu memberi skor beserta alasan dan tingkat keyakinannya. Program hanya membaca: tidak ada perintah yang mengubah drive.
 
-Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, pemasangan sebagai service, serta `sentinel open` dan `sentinel notify` untuk pengguna Linux. Jendela aplikasi untuk Windows dan installer belum dibuat.
+Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, pemasangan sebagai service, aplikasi desktop untuk Windows, serta `sentinel open` dan `sentinel notify` untuk pengguna Linux. Installer belum dibuat.
 
 ## Status pengujian
 
@@ -10,6 +10,7 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 - **Belum diuji di hardware:** SATA SSD, HDD, standby, drive yang rusak, RAID, pemakaian berhari-hari, dan webhook ke server sungguhan.
 - Service Windows diuji satu kali pada 2026-12-24 di komputer yang sama. `install` membuat folder data dengan izin yang benar, service membaca kedua NVMe lewat `smartctl` dan menjawab di API, lalu mulai sendiri setelah Windows di-restart dengan pengaturan webhook yang masih terbaca. Sesudahnya drive dibaca tiap 15 menit selama sekitar satu setengah jam. `uninstall` menghapus service dan membiarkan folder data, dan pemasangan ulang dengan `--use-existing-data` melanjutkan histori yang sama.
 - **Belum terbukti pada service Windows:** restart otomatis setelah gagal, catatan di Event Viewer, dan pengiriman alert ke webhook (tidak ada alert peringatan atau kritis pada kedua drive).
+- Aplikasi desktop Windows diuji pada 2026-12-25 di komputer yang sama, dengan data contoh dari `devserver`: jendela, tombol Tab, halaman saat service mati, ikon, menu, dan notifikasi. **Belum diuji:** service sungguhan, skala tampilan selain 100%, layar dengan skala berbeda, Explorer yang benar-benar dimulai ulang, logoff, mode Jangan Ganggu, komputer tanpa WebView2 Runtime, dan pembaca layar.
 - Unit systemd di `packaging/linux` dan langkah pemasangan Linux belum pernah dijalankan.
 - Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan, termasuk `sentinel open`, `sentinel notify`, dan unit `sentinel-notify.service`. Aturan notifikasinya diuji di Windows dengan data dan jam tiruan, tanpa `notify-send` sungguhan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
@@ -37,6 +38,14 @@ Windows:
 ```
 go test ./...
 go build -o dist/sentineld.exe ./cmd/sentineld
+go build -ldflags "-H windowsgui" -o dist/sentinel.exe ./cmd/sentinel
+```
+
+`sentinel.exe` hanya untuk Windows x64. `-H windowsgui` mencegah jendela konsol ikut terbuka. Ikon, manifest, dan informasi versinya sudah ada di `cmd/sentinel/rsrc_windows_amd64.syso`. Setelah mengubah sumbernya di `cmd/sentinel/winres`, buat ulang dengan:
+
+```
+node cmd/sentinel/winres/render.mjs
+go run github.com/tc-hib/go-winres@v0.3.3 make --in cmd/sentinel/winres/winres.json --out cmd/sentinel/rsrc --arch amd64
 ```
 
 Linux, dari Git Bash atau shell Linux:
@@ -53,6 +62,15 @@ go run ./internal/devserver
 ```
 
 Perintah itu menampilkan URL untuk dibuka di browser. Datanya disimpan di folder sementara, yang dihapus saat dihentikan dengan `q` lalu Enter, atau Ctrl+C. `--empty` memulai tanpa drive, `--port` memilih port.
+
+Untuk mencoba aplikasi desktop dengan data yang sama, jalankan `go run ./internal/devserver --port 47821`, lalu dari PowerShell lain, dengan folder yang ditampilkan devserver di baris `Folder:`:
+
+```
+$env:LOCALAPPDATA = "$env:TEMP\sentinel-coba"
+dist\sentinel.exe --port 47821 --data "<folder dari devserver>"
+```
+
+Baris pertama membuat catatan notifikasi dan data WebView2 percobaan terpisah dari yang asli. Tutup dulu jendela dan ikon Optimus Sentinel yang sudah berjalan, karena hanya ada satu untuk tiap sesi pengguna.
 
 Tes dashboard:
 
@@ -125,6 +143,32 @@ Memasang ulang dengan `--user` lain memindahkan izin baca `api.token`, tetapi is
 Remove-Item "C:\ProgramData\OptimusSentinel\api.token"
 & "C:\Program Files\OptimusSentinel\sentineld.exe" install --user "NAMA-PC\akun-baru" --use-existing-data
 ```
+
+## Aplikasi desktop (Windows)
+
+`sentinel.exe` berjalan tanpa hak Administrator, dengan akun yang disebut di `--user`. Yang dibutuhkan adalah Microsoft Edge WebView2 Runtime, yang sudah ada di Windows 11. Bila belum terpasang, program menampilkan petunjuknya.
+
+| Perintah | Yang dilakukan |
+|---|---|
+| `sentinel.exe` | Memulai tray bila belum berjalan, lalu membuka dashboard di jendela sendiri. Bila jendelanya sudah terbuka, jendela itu yang ditampilkan. |
+| `sentinel.exe tray` | Menampilkan ikon di area notifikasi, dan alert baru sebagai notifikasi. Bila akun ini tidak bisa membaca token, program langsung selesai tanpa pesan. |
+
+Klik ikon atau notifikasi untuk membuka jendela. Klik kanan ikon untuk menu. "Keluar" menghentikan notifikasi sampai `sentinel.exe` dijalankan lagi, dan tidak menutup jendela. Menutup jendela tidak menghentikan notifikasi.
+
+Aturan notifikasinya sama dengan `sentinel notify` di [bagian Linux](#dashboard-dan-notifikasi-linux). Alert terakhir yang sudah ditampilkan dicatat di `%LOCALAPPDATA%\OptimusSentinel\notify.json`.
+
+Kedua perintah menerima `--port <n>` dan `--data <folder>`. Hanya ada satu jendela dan satu tray untuk tiap sesi pengguna, apa pun opsinya. Bila `sentinel.exe` dijalankan dengan port atau folder lain selagi keduanya masih terbuka, yang lama ditampilkan dan opsi yang baru diabaikan. Tutup jendela dan tray itu dulu.
+
+Kode keluarnya 0 bila berhasil, 1 bila gagal, dan 2 bila perintah atau opsinya salah. Karena tidak punya konsol, `sentinel.exe` tidak menampilkan pesan untuk kesalahan opsi.
+
+Sebelum membuka dashboard, setiap kali F5 ditekan, dan setiap kali sesi diperbarui, program memastikan bahwa yang menjawab memang service yang memegang token. Bila bukan, halaman lokal menjelaskannya. F5 kembali ke halaman Ringkasan.
+
+Batasan:
+
+- Windows yang memutuskan apakah notifikasi tampil. Mode Jangan Ganggu bisa menahannya, juga untuk alert kritis. Program ikut mematuhi "quiet time", yaitu satu jam pertama setelah akun Windows baru pertama kali masuk; notifikasi pada jam itu tidak tampil dan tidak diulang. Alert tetap ada di riwayat dashboard.
+- Jendela hanya membuka alamat dashboard. Jendela baru, unduhan, bingkai, dan permintaan izin ditolak. Untuk alamat lain halamannya tidak dibuka, tetapi WebView2 bisa sudah mengirim permintaannya sebelum ditolak.
+- Di antara pemeriksaan service dan pembukaan halaman ada jeda beberapa milidetik. Program yang mengambil port tepat pada jeda itu bisa menampilkan halamannya sendiri. Token tidak ikut bocor.
+- Halaman dibuka dalam mode InPrivate, sehingga kunci sesi dan cache tidak tertinggal. WebView2 tetap menyimpan berkas kerjanya di `%LOCALAPPDATA%\OptimusSentinel\webview`.
 
 ## Pasang dengan systemd (Linux)
 
@@ -220,7 +264,7 @@ Program bisa menghindarinya dengan membuka sesi. Token tidak ikut dikirim, dan s
 
 Bukti adalah HMAC-SHA256 dengan kunci berupa teks token, atas teks `peran\nport\nc\ns` (`\n` adalah satu baris baru), ditulis dalam base64url tanpa padding. Semua sesi berakhir setelah 12 jam atau saat service berhenti.
 
-**Keterbatasan dashboard di tab browser biasa:** browser tidak bisa memeriksa siapa yang menjawab di port itu. Bila service mati, program lain di komputer yang sama bisa mengambil port-nya dan menampilkan data palsu di tab dashboard. Program itu juga bisa menerima kunci sesi yang masih dikirim tab tersebut, dan sesi yang dibuka browser itu sesudahnya. Hal yang sama berlaku untuk URL dan rahasia webhook yang disimpan lewat tab itu. Token tidak ikut bocor, karena tidak pernah diberikan ke browser. Pastikan service berjalan sebelum memakai dashboard, terutama sebelum menyimpan webhook. Aplikasi desktop dirancang untuk memeriksa service lebih dulu, tetapi belum tersedia.
+**Keterbatasan dashboard di tab browser biasa:** browser tidak bisa memeriksa siapa yang menjawab di port itu. Bila service mati, program lain di komputer yang sama bisa mengambil port-nya dan menampilkan data palsu di tab dashboard. Program itu juga bisa menerima kunci sesi yang masih dikirim tab tersebut, dan sesi yang dibuka browser itu sesudahnya. Hal yang sama berlaku untuk URL dan rahasia webhook yang disimpan lewat tab itu. Token tidak ikut bocor, karena tidak pernah diberikan ke browser. Pastikan service berjalan sebelum memakai dashboard, terutama sebelum menyimpan webhook. Di Windows, [aplikasi desktop](#aplikasi-desktop-windows) memeriksa service lebih dulu.
 
 Bila `api.token` dihapus, service membuat token baru saat dijalankan ulang, tetapi di Windows akun `--user` tidak lagi punya akses. Jalankan `uninstall`, lalu `install` dengan `--use-existing-data`.
 
@@ -310,3 +354,13 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - Dua drive dengan model dan nomor seri sama dibedakan lewat WWN, atau lewat path bila WWN tidak ada. Pada kasus kedua, perubahan path dapat memulai histori baru.
 - Pada `once`, alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.
 - Database tidak pernah dibersihkan otomatis.
+
+## Lisensi pustaka jendela
+
+`sentinel.exe` memuat bagian dari pustaka berikut. Lisensinya mewajibkan teks hak cipta ikut disertakan saat program dibagikan.
+
+| Pustaka | Lisensi |
+|---|---|
+| `github.com/jchv/go-webview2` v0.0.0-20260205173254-56598839c808 | MIT |
+| `github.com/jchv/go-winloader` v0.0.0-20250406163304-c1995be93bd1 | ISC |
+| `WebView2Loader.dll` dari Microsoft, di dalam go-webview2 | BSD 3-Clause, di `webviewloader/sdk/LICENSE.txt` |

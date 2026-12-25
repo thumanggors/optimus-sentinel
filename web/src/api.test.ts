@@ -112,11 +112,20 @@ test("a call is repeated only once", async () => {
 
 test.each([
   ["in a browser", undefined],
-  ["the app gives no code", () => Promise.reject(new Error("no"))],
+  ["the app has no token", async () => null],
 ])("a session that cannot be renewed ends with 401: %s", async (_, sentinelCode) => {
   if (sentinelCode) window.sentinelCode = sentinelCode
   serve(server("new"))
   await expect(call("GET", "/api/drives")).rejects.toMatchObject({ status: 401 })
+})
+
+test("a service that the app cannot reach or does not trust is no ended session", async () => {
+  sessionStorage.setItem("sentinel-session", "old")
+  window.sentinelCode = () => Promise.reject(new Error("no"))
+  serve(server("new"))
+  await expect(call("GET", "/api/drives")).rejects.toMatchObject({ status: 0, timedOut: false })
+  window.sentinelCode = async () => "code"
+  expect(await call("GET", "/api/drives")).toEqual({ path: "/api/drives" })
 })
 
 test("a lost connection is an ApiError with status 0", async () => {
@@ -152,7 +161,7 @@ test("a renewal that fails is shared, and does not keep a later one from working
   window.sentinelCode = vi.fn(() => Promise.reject(new Error("no")))
   serve(server("new"))
   const got = await Promise.allSettled([call("GET", "/api/drives"), call("GET", "/api/alerts")])
-  expect(got.map((r) => r.status === "rejected" && r.reason.status)).toEqual([401, 401])
+  expect(got.map((r) => r.status === "rejected" && r.reason.status)).toEqual([0, 0])
   expect(window.sentinelCode).toHaveBeenCalledTimes(1)
 
   window.sentinelCode = vi.fn(async () => "code")
@@ -289,6 +298,12 @@ test("in a browser there is nothing to check before a secret is sent", async () 
   const fetch = serve(server("new"))
   expect(await serverVerified()).toBe(true)
   expect(fetch).not.toHaveBeenCalled()
+})
+
+test("without a token the app cannot check the service", async () => {
+  window.sentinelCode = async () => null
+  serve(server("new"))
+  expect(await serverVerified()).toBe(false)
 })
 
 test("a code in the address does not stand in for the check by the app", async () => {
