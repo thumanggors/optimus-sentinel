@@ -351,8 +351,9 @@ func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Read first: a client may take latest_id as seen up to there, so it must not
-	// cover an entry that was queued after the list was read.
+	// latest_id only shows a client that the database was replaced, when it is below
+	// after. It says nothing about what was sent: the list is capped, so a client goes
+	// on after the last id in it.
 	latest, err := s.Store.LatestQueued("desktop")
 	if err != nil {
 		s.internal(w, err)

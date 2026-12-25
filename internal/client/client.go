@@ -119,8 +119,10 @@ type Notification struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Notifications returns the notifications queued after the id, and the id of the
-// newest one there is. A latest below after means the database was replaced.
+// Notifications returns the notifications queued after the id, oldest first and at
+// most 100 of them, and the id of the newest one there is. To go on, ask again
+// after the last id in the list, not after latest, which may be beyond the list. A
+// latest below after means the database was replaced.
 func (c *Client) Notifications(ctx context.Context, after int64) (list []Notification, latest int64, err error) {
 	var answer struct {
 		Notifications []Notification `json:"notifications"`

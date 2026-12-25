@@ -2,7 +2,7 @@
 
 Pemantau kesehatan SSD dan HDD. Program membaca data SMART lewat `smartctl`, menyimpan histori di SQLite, lalu memberi skor beserta alasan dan tingkat keyakinannya. Program hanya membaca: tidak ada perintah yang mengubah drive.
 
-Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, dan pemasangan sebagai service. Jendela aplikasi dan installer belum dibuat.
+Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan terus-menerus `sentineld run`, pemasangan sebagai service, serta `sentinel open` dan `sentinel notify` untuk pengguna Linux. Jendela aplikasi untuk Windows dan installer belum dibuat.
 
 ## Status pengujian
 
@@ -11,7 +11,7 @@ Yang tersedia sekarang adalah perintah sekali jalan `sentineld once`, pemantauan
 - Service Windows diuji satu kali pada 2026-12-24 di komputer yang sama. `install` membuat folder data dengan izin yang benar, service membaca kedua NVMe lewat `smartctl` dan menjawab di API, lalu mulai sendiri setelah Windows di-restart dengan pengaturan webhook yang masih terbaca. Sesudahnya drive dibaca tiap 15 menit selama sekitar satu setengah jam. `uninstall` menghapus service dan membiarkan folder data, dan pemasangan ulang dengan `--use-existing-data` melanjutkan histori yang sama.
 - **Belum terbukti pada service Windows:** restart otomatis setelah gagal, catatan di Event Viewer, dan pengiriman alert ke webhook (tidak ada alert peringatan atau kritis pada kedua drive).
 - Unit systemd di `packaging/linux` dan langkah pemasangan Linux belum pernah dijalankan.
-- Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan.
+- Versi Linux baru dikompilasi silang dari Windows. Binary-nya belum pernah dijalankan, termasuk `sentinel open`, `sentinel notify`, dan unit `sentinel-notify.service`. Aturan notifikasinya diuji di Windows dengan data dan jam tiruan, tanpa `notify-send` sungguhan.
 - Bobot skor adalah heuristik awal yang belum divalidasi dengan data kegagalan drive.
 
 ## Kebutuhan
@@ -43,6 +43,7 @@ Linux, dari Git Bash atau shell Linux:
 
 ```
 GOOS=linux CGO_ENABLED=0 go build -o dist/sentineld ./cmd/sentineld
+GOOS=linux CGO_ENABLED=0 go build -o dist/sentinel ./cmd/sentinel
 ```
 
 Untuk mencoba dashboard dengan data contoh, tanpa service dan tanpa membaca drive:
@@ -147,6 +148,46 @@ systemctl disable --now sentineld
 rm /etc/systemd/system/sentineld.service
 systemctl daemon-reload
 ```
+
+### Dashboard dan notifikasi (Linux)
+
+Bagian ini juga belum pernah dijalankan. Yang dibutuhkan adalah `xdg-open` (paket `xdg-utils`) dan `notify-send` (paket `libnotify-bin` atau `libnotify`). Sebagai root, dari folder proyek, dengan `NAMA` diganti akun yang akan memakainya:
+
+```
+install -m 0755 dist/sentinel /usr/local/bin/sentinel
+install -d -m 0755 /etc/systemd/user
+install -m 0644 packaging/linux/sentinel-notify.service /etc/systemd/user/
+usermod -aG sentinel NAMA
+```
+
+Keanggotaan grup baru berlaku setelah masuk ulang. Cara paling pasti adalah me-restart komputer. Lalu, dengan akun itu dan tanpa root:
+
+```
+sentinel open
+systemctl --user daemon-reload
+systemctl --user enable --now sentinel-notify
+```
+
+`sentinel open` membuka dashboard di browser. `sentinel notify`, yang dijalankan unit itu, memeriksa alert baru tiap 30 detik:
+
+- Alert info dan alert yang lebih tua dari 7 hari tidak ditampilkan. Keduanya tetap ada di riwayat dashboard.
+- Lebih dari tiga alert baru sekaligus digabung menjadi satu notifikasi.
+- Bila service tidak bisa dihubungi lebih dari 5 menit, satu notifikasi menyebutkannya.
+- Alert terakhir yang sudah ditampilkan dicatat di `$XDG_STATE_HOME/optimus-sentinel/notify.json`, atau di `~/.local/state` bila variabel itu tidak ada.
+
+Kedua perintah menerima `--port <n>` dan `--data <folder>` bila service memakai port atau folder data lain. Untuk unit itu, tambahkan opsinya lewat `systemctl --user edit sentinel-notify`, dengan baris `ExecStart=` kosong sebelum yang baru.
+
+| Kode keluar | Arti |
+|---|---|
+| 0 | Berhasil, atau dihentikan |
+| 1 | Token tidak bisa dibaca, service tidak bisa dihubungi oleh `open`, atau browser tidak bisa dibuka |
+| 2 | Perintah atau opsi salah |
+
+Unit itu ikut mulai dan berhenti bersama `graphical-session.target`. Tidak semua desktop menjalankan target itu. Periksa dengan `systemctl --user is-active graphical-session.target`; bila tidak aktif, jalankan `sentinel notify` dari daftar program autostart desktop.
+
+Periksa dengan `systemctl --user status sentinel-notify` dan `journalctl --user -u sentinel-notify`. Untuk menghapus, jalankan `systemctl --user disable --now sentinel-notify`, lalu sebagai root hapus `/etc/systemd/user/sentinel-notify.service` dan `/usr/local/bin/sentinel`.
+
+`sentinel open` memberikan URL berisi kode sekali pakai kepada `xdg-open` sebagai argumen, jadi program lain di komputer yang sama bisa melihatnya sesaat di daftar proses. Kode itu hanya bisa dipakai satu kali, dalam 60 detik. Program lain yang lebih cepat memakainya bisa membuka dashboard, dan halaman di browser lalu gagal masuk.
 
 ## API
 

@@ -1,0 +1,18 @@
+# BELUM DIUJI: unit ini belum pernah dijalankan di Linux sungguhan.
+#
+# Unit pengguna, bukan unit sistem: pasang di /etc/systemd/user, lalu aktifkan
+# dengan systemctl --user sebagai pengguna desktop. Lihat README.
+
+[Unit]
+Description=Optimus Sentinel, notifikasi alert drive
+# notify-send butuh desktop yang sudah berjalan, dan tidak berguna sesudahnya.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/sentinel notify
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=graphical-session.target
