@@ -86,13 +86,13 @@ try {
     Invoke-Step 'Informasi versi sentinel.exe' { go run $goWinres patch --in (Join-Path $winres 'winres.json') --no-backup $app }
 
     # The service has a console and no window, so it only gets the version.
-    $version = ($json | ConvertFrom-Json).RT_VERSION
-    $text = $version.'#1'.'0000'.info.'0421'
+    $resource = ($json | ConvertFrom-Json).RT_VERSION
+    $text = $resource.'#1'.'0000'.info.'0421'
     $text.FileDescription = 'Optimus Sentinel Service'
     $text.InternalName = 'sentineld'
     $text.OriginalFilename = 'sentineld.exe'
     $text.Comments = 'Service pemantau kondisi drive'
-    [IO.File]::WriteAllText((Join-Path $winres 'sentineld.json'), (@{ RT_VERSION = $version } | ConvertTo-Json -Depth 10))
+    [IO.File]::WriteAllText((Join-Path $winres 'sentineld.json'), (@{ RT_VERSION = $resource } | ConvertTo-Json -Depth 10))
     Invoke-Step 'Informasi versi sentineld.exe' { go run $goWinres patch --in (Join-Path $winres 'sentineld.json') --no-backup $service }
 
     Invoke-Step 'Teks lisensi' { go run ./internal/licenses --out (Join-Path $build 'LISENSI-PIHAK-KETIGA.txt') }
