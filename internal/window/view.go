@@ -230,7 +230,7 @@ func (v *view) stopped() bool {
 // window.sentinelCode, and N comes back with the answer.
 func (v *view) message(source, text string) {
 	if v.local {
-		if text == "retry" && source == "about:blank" && v.loaded && !v.opening {
+		if text == "retry" && source == "about:blank" && !v.opening { // it may come before completed
 			v.retried = true
 			v.open()
 		}

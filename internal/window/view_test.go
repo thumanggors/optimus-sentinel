@@ -205,6 +205,33 @@ func TestRetry(t *testing.T) {
 	})
 }
 
+// The script of a page runs before the browser reports the page as complete.
+func TestRetryBeforeThePageIsComplete(t *testing.T) {
+	err := client.ErrUnreachable
+	setup(t, func(context.Context) (string, error) { return dashboard, err }, func(v *view, b *fake) {
+		v.open()
+		shown(t, v, 1)
+		v.starting(2, "data:text/html;charset=utf-8;base64,PGh0bWw+")
+		b.log, err = nil, nil
+		v.message("about:blank", "retry")
+		if expectLog(t, b, "show"); !strings.Contains(b.html, connecting.status) {
+			t.Error(b.html)
+		}
+		v.completed(2, true, false) // the page with the button, too late
+		synctest.Wait()
+		expectLog(t, b)
+		shown(t, v, 3)
+		expectLog(t, b, "clear", "navigate "+dashboard)
+		if !v.starting(4, dashboard) {
+			t.Fatal("the dashboard was not allowed")
+		}
+		v.completed(4, true, false)
+		if v.local || v.opening || v.retried {
+			t.Errorf("%+v", v)
+		}
+	})
+}
+
 func TestServiceGoneBeforeThePageIsLoaded(t *testing.T) {
 	setup(t, always(dashboard, nil), func(v *view, b *fake) {
 		v.open()
