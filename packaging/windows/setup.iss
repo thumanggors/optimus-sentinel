@@ -1,5 +1,5 @@
 ; Installer of Optimus Sentinel, for Inno Setup 7.1 or later. build.ps1 compiles it:
-;   ISCC /DAppVersion=0.1.0 /DBuildDir=<folder with the programs> setup.iss
+;   ISCC /DAppVersion=0.1.2 /DBuildDir=<folder with the programs> setup.iss
 ;
 ; An existing service keeps running until all new files are in place next to the old
 ; ones. Only then, after the installation itself, ReplaceService removes it, changes
@@ -14,6 +14,7 @@
 #endif
 
 #define NoDatabase "Service berjalan tanpa database: dashboard, histori, dan notifikasi desktop tidak berfungsi. Hanya alert kritis yang dikirim, lewat webhook bila sudah diatur."
+#define AppWasClosed "Jendela dan ikon notifikasi Optimus Sentinel sudah ditutup. Setelah service berjalan, buka lagi lewat Start Menu, Optimus Sentinel."
 
 [Setup]
 AppId=OptimusSentinel
@@ -67,7 +68,7 @@ Name: "{commonprograms}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; Worki
 Name: "{commonstartup}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; Parameters: "tray"; WorkingDir: "{app}"
 
 [Registry]
-; A click on a critical alert opens an address of this scheme, the Scheme of internal/tray.
+; A click on a toast opens an address of this scheme, the Scheme of internal/tray.
 ; Any website can do that too, so the command has no "%1": the program gets no address, and
 ; it ignores everything after "link" if one comes nevertheless. The tray compares the
 ; command with its own path, see linkOpensThis in cmd/sentinel.
@@ -95,6 +96,10 @@ const
 
   FailedExitCode = 10;
   NoDatabaseExitCode = 11;
+
+  { Of the question about the data: what the first and the second label of MB_YESNO return. }
+  KeepData = IDYES;
+  DeleteData = IDNO;
 
   { Of ServiceState, besides the values that Windows uses. }
   StateAbsent = 0;
@@ -644,8 +649,7 @@ begin
       Result := Result + #13#10#13#10 + 'Service juga tidak bisa dikembalikan seperti semula: ' + Unrestored;
   end;
   if AppClosed then
-    State := State + #13#10#13#10 + 'Jendela dan ikon notifikasi Optimus Sentinel sudah ditutup. ' +
-      'Setelah service berjalan, buka lagi lewat Start Menu, Optimus Sentinel.';
+    State := State + #13#10#13#10 + '{#AppWasClosed}';
   if TokenMoved then
     Result := Result + #13#10#13#10 + 'Service dipasang ulang untuk ' + Account + ', jadi izin membaca token API sekarang milik akun itu.';
 end;
@@ -728,22 +732,35 @@ begin
   Now := 'Service Optimus Sentinel tidak berjalan, jadi drive TIDAK dipantau sekarang.';
   if ServiceState(False) = StateRunning then
     Now := 'Service Optimus Sentinel masih berjalan.';
+  if AppClosed then
+    Now := Now + #13#10#13#10 + '{#AppWasClosed}';
   SuppressibleMsgBox('Optimus Sentinel tidak dihapus.' + #13#10#13#10 + Reason + #13#10#13#10 + Now, mbCriticalError, MB_OK, IDOK);
   Abort;
 end;
 
+{ The first button is the default one for Enter: Inno Setup names none to Windows, which
+  then takes the first (nDefaultButton of TASKDIALOGCONFIG). Esc and closing do nothing
+  without a cancel button. A failed dialog returns 0 or raises an exception. The path is on
+  the buttons, because Inno Setup makes the dialog as wide as a text that contains one. }
 procedure AskAboutData(const Exe: String);
 var
   Text: String;
+  Answer: Integer;
 begin
   { A service from another folder uses the same data. }
   if UninstallSilent or not DirExists(DataDir) or (ForeignProgram <> '') then
     Exit;
-  if SuppressibleMsgBox('Hapus juga histori dan pengaturan?' + #13#10#13#10 +
-    'Bila Ya, folder ' + DataDir + ' dihapus beserta seluruh isinya, dan itu tidak bisa dibatalkan. ' +
-    'Bila Tidak, folder itu dibiarkan dan bisa dipakai lagi oleh pemasangan berikutnya.' + #13#10#13#10 +
-    'Catatan notifikasi dan berkas jendela tiap pengguna di %LOCALAPPDATA%\OptimusSentinel tidak ikut dihapus.',
-    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then
+  Answer := KeepData;
+  try
+    Answer := SuppressibleTaskDialogMsgBox('Simpan histori dan pengaturan?',
+      'Histori drive, alert, dan pengaturan masih ada di komputer ini. Bila dihapus, semuanya hilang dan tidak bisa dikembalikan.' + #13#10#13#10 +
+      'Catatan notifikasi dan berkas jendela tiap pengguna di %LOCALAPPDATA%\OptimusSentinel tetap ada pada kedua pilihan.',
+      mbConfirmation, MB_YESNO, ['Simpan histori dan pengaturan' + #10 + 'Folder ' + DataDir + ' dibiarkan dan bisa dipakai lagi oleh pemasangan berikutnya.',
+      'Hapus permanen' + #10 + 'Folder ' + DataDir + ' dihapus beserta seluruh isinya. Ini tidak bisa dibatalkan.'], 0, KeepData);
+  except
+    Log('The question about the data failed, so it is kept: ' + GetExceptionMessage);
+  end;
+  if Answer <> DeleteData then
     Exit;
   if not ServiceGone(False) then
     SuppressibleMsgBox('Windows belum selesai menghapus service Optimus Sentinel, jadi folder data ' + DataDir + ' TIDAK dihapus.' + #13#10#13#10 +
@@ -770,8 +787,10 @@ begin
       RefuseUninstall('File ' + Exe + ' tidak ada, padahal dibutuhkan untuk menghapus service. Jalankan dulu installer Optimus Sentinel lagi.');
     Exit;
   end;
+  AppClosed := True;
   if not Sentineld(Exe, 'close-app', Text) then
     RefuseUninstall(Text);
+  AppClosed := Text <> 'Aplikasi yang ditutup: 0';
   if Present and not Sentineld(Exe, 'uninstall', Text) then begin
     StartAgain;
     RefuseUninstall(Text);

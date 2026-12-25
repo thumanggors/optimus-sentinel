@@ -1,7 +1,7 @@
 <#
 Builds dist\OptimusSentinel-Setup-<version>.exe. Works in Windows PowerShell 5.1.
 
-  powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.0
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version 0.1.2
 
 It stops at the first failure, and changes no file that git tracks. The installer is
 only compiled here, never started.
@@ -17,7 +17,7 @@ Set-StrictMode -Version 2
 # The numbers also go into version resources, which have 16 bits for each.
 if ($Version -notmatch '^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$' -or
     @($Version.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count) {
-    throw "Versi harus berbentuk x.y.z, misalnya 0.1.0, dengan angka sampai 65535."
+    throw "Versi harus berbentuk x.y.z, misalnya 0.1.2, dengan angka sampai 65535."
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

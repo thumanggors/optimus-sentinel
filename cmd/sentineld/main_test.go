@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -295,5 +296,39 @@ func TestFailedScanShowsTheKnownDrives(t *testing.T) {
 func TestVersion(t *testing.T) {
 	if code, stdout, _ := exec(t, "", "--version"); code != 0 || stdout != version.Version+"\n" {
 		t.Errorf("code %d, stdout %q", code, stdout)
+	}
+}
+
+// Only one exact answer to the question of the uninstaller may delete the history. The
+// first button is the one for Enter, see the comment there.
+func TestUninstallerKeepsTheDataUnlessTold(t *testing.T) {
+	data, err := os.ReadFile("../../packaging/windows/setup.iss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(data), "\r", "")
+	ask := regexp.MustCompile(`(?s)\nprocedure AskAboutData\(.*?\nend;\n`).FindString(text)
+	if strings.Count(text, "'delete-data --yes'") != 1 || !strings.Contains(ask, "'delete-data --yes'") {
+		t.Fatal("the data is deleted elsewhere too")
+	}
+	for _, want := range []string{
+		"  Answer := KeepData;\n  try\n    Answer := SuppressibleTaskDialogMsgBox(",
+		"MB_YESNO, ['Simpan histori dan pengaturan'",
+		", 0, KeepData);",
+		"  if Answer <> DeleteData then\n    Exit;\n",
+	} {
+		if !strings.Contains(ask, want) {
+			t.Errorf("not in AskAboutData: %q", want)
+		}
+	}
+	if !strings.Contains(text, "  KeepData = IDYES;\n  DeleteData = IDNO;\n") { // the first and the second button
+		t.Error("the answers have other values")
+	}
+	silent, question := strings.Index(ask, "if UninstallSilent or"), strings.Index(ask, "TaskDialogMsgBox")
+	if silent < 0 || silent > question {
+		t.Error("asks in silent mode")
+	}
+	if i, j := strings.Index(ask, "['Simpan"), strings.Index(ask, "'Hapus permanen'"); i < 0 || j < i {
+		t.Error("Hapus permanen is not the second button")
 	}
 }
