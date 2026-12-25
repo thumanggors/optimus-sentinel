@@ -23,6 +23,7 @@ const (
 	maxAge    = 7 * 24 * time.Hour // older ones are no news
 	maxSingle = 3                  // more at once become one message
 	lostAfter = 5 * time.Minute
+	oldAfter  = time.Hour // then a message says when the alert was recorded
 )
 
 // Source is implemented by client.Client.
@@ -159,8 +160,16 @@ func (p *Poller) fetch(ctx context.Context) ([]client.Notification, position, er
 // show moves p.done past everything in list that was shown or needs no showing.
 func (p *Poller) show(ctx context.Context, list []client.Notification) error {
 	now := p.Now()
+	// The service queues every reminder and every escalation, so an alert can be in the
+	// list more than once. Only its last entry counts.
+	last := map[int64]int64{}
 	skip := func(n client.Notification) bool {
-		return n.Severity == "info" || now.Sub(n.CreatedAt) > maxAge
+		return n.Severity == "info" || now.Sub(n.CreatedAt) > maxAge || n.AlertID != 0 && last[n.AlertID] > n.ID
+	}
+	for _, n := range list {
+		if !skip(n) {
+			last[n.AlertID] = n.ID
+		}
 	}
 	count, critical := 0, 0
 	for _, n := range list {
@@ -188,7 +197,7 @@ func (p *Poller) show(ctx context.Context, list []client.Notification) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := p.Show(message(n)); err != nil {
+		if err := p.Show(message(n, now)); err != nil {
 			return fmt.Errorf("notifikasi tidak bisa ditampilkan: %w", err)
 		}
 		p.done.LastID = n.ID
@@ -197,13 +206,16 @@ func (p *Poller) show(ctx context.Context, list []client.Notification) error {
 	return nil
 }
 
-func message(n client.Notification) Message {
+func message(n client.Notification, now time.Time) Message {
 	m := Message{Title: "Peringatan: ", Body: clean(n.Message), Critical: n.Severity == "critical"}
 	if m.Critical {
 		m.Title = "Kritis: "
 	}
 	if m.Body == "" { // Windows does not show a message without one
 		m.Body = "Rincian tidak tersedia"
+	}
+	if now.Sub(n.CreatedAt) > oldAfter { // first, because the end of a long text is cut off
+		m.Body = "Tercatat " + timeText(n.CreatedAt.Local()) + ": " + m.Body
 	}
 	model := ""
 	if n.DeviceModel != nil {
@@ -214,6 +226,12 @@ func message(n client.Notification) Message {
 	}
 	m.Title += model
 	return m
+}
+
+// timeText writes t as the dashboard does.
+func timeText(t time.Time) string {
+	months := [...]string{"Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"}
+	return fmt.Sprintf("%d %s %s", t.Day(), months[t.Month()-1], t.Format("2006, 15.04"))
 }
 
 // clean keeps text reported by a drive from controlling whatever shows it.

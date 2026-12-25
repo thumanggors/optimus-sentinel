@@ -168,6 +168,67 @@ func TestMoreThanThreeBecomeOneMessage(t *testing.T) {
 	}
 }
 
+// The service queues each reminder and each escalation of an alert.
+func TestOneMessageForEachAlert(t *testing.T) {
+	e := newEnv(t)
+	e.add("warning", "warning", "critical", "critical", "critical")
+	for i, alertID := range []int64{7, 8, 7, 7, 7} {
+		e.source.list[i].AlertID = alertID
+	}
+	e.step()
+	e.wantShown("Peringatan: Drive 2", "Kritis: Drive 5")
+	e.wantSaved(`{"last_id":5}`)
+
+	e.add("warning", "critical", "critical", "warning", "warning", "warning", "info") // five alerts
+	for i, alertID := range []int64{1, 2, 2, 3, 4, 5, 5} {
+		e.source.list[5+i].AlertID = alertID
+	}
+	e.step()
+	if len(e.shown) != 1 || e.shown[0].Body != "5 alert baru, 1 di antaranya kritis" {
+		t.Errorf("shown %+v", e.shown)
+	}
+	e.wantSaved(`{"last_id":12}`)
+	e.shown = nil
+
+	e.add("warning", "info") // the last entry is not shown, but does not hide the other
+	e.source.list[12].AlertID, e.source.list[13].AlertID = 9, 9
+	e.step()
+	e.wantShown("Peringatan: Drive 13")
+}
+
+func TestFailureAmongEntriesOfOneAlert(t *testing.T) {
+	e := newEnv(t)
+	e.add("warning", "critical", "warning")
+	e.source.list[0].AlertID, e.source.list[2].AlertID = 7, 7
+	e.fail = func(Message) error { return errShow }
+	if err := e.Step(context.Background()); !errors.Is(err, errShow) {
+		t.Errorf("error %v", err)
+	}
+	e.wantSaved(`{"last_id":1}`)
+	e.fail = nil
+	e.step()
+	e.wantShown("Kritis: Drive 2", "Peringatan: Drive 3")
+	e.wantSaved(`{"last_id":3}`)
+}
+
+func TestOldOnesSayWhenTheyWereRecorded(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("WIB", 7*60*60)
+	defer func() { time.Local = local }()
+	e := newEnv(t)
+	e.add("critical", "warning", "warning")
+	e.source.list[0].CreatedAt = time.Date(2026, 12, 19, 20, 5, 0, 0, time.UTC)
+	e.source.list[1].CreatedAt = t0.Add(-time.Hour)
+	e.source.list[2].CreatedAt = t0.Add(-time.Hour - time.Second)
+	e.step()
+	want := []Message{{"Kritis: Drive 1", "Tercatat 20 Des 2026, 03.05: Pesan 1", true},
+		{"Peringatan: Drive 2", "Pesan 2", false},
+		{"Peringatan: Drive 3", "Tercatat 25 Des 2026, 13.59: Pesan 3", false}}
+	if !slices.Equal(e.shown, want) {
+		t.Errorf("shown %+v", e.shown)
+	}
+}
+
 func TestSkippedOnesDoNotCountAndAreSaved(t *testing.T) {
 	e := newEnv(t)
 	e.add("critical", "critical", "info", "warning", "warning", "warning", "info")
