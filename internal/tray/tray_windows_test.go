@@ -91,6 +91,7 @@ func setup(t *testing.T) (*Tray, *desktop, *[]string) {
 	replace(t, &loadIcon, func(uintptr) uintptr { return 5 })
 	replace(t, &destroyIcon, func(uintptr) {})
 	replace(t, &showMenu, func(uintptr, int, int) uintptr { return d.menu })
+	replace(t, &prepareToast, func(notify.Message, func(), func()) (*preparedToast, error) { return nil, errors.New("no toasts") })
 	replace(t, &defWindowProc, func(uintptr, uint32, uintptr, uintptr) uintptr { return 77 })
 	var events []string
 	tr := &Tray{Tooltip: "Optimus Sentinel",

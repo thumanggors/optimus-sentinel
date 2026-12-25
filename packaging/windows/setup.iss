@@ -60,7 +60,10 @@ Source: "{#BuildDir}\sentinel.exe"; DestDir: "{app}"; DestName: "{code:Target|se
 Source: "{#BuildDir}\LISENSI-PIHAK-KETIGA.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{commonprograms}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; WorkingDir: "{app}"
+; Windows shows toasts of the tray only with this AppUserModelID, the AppID of internal/tray,
+; and takes the name of the sender from the name of the shortcut. Only the shortcut that opens
+; the window has it: Windows may start the program by this ID.
+Name: "{commonprograms}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; WorkingDir: "{app}"; AppUserModelID: "OptimusSentinel.OptimusSentinel"
 Name: "{commonstartup}\Optimus Sentinel"; Filename: "{app}\sentinel.exe"; Parameters: "tray"; WorkingDir: "{app}"
 
 [Run]

@@ -30,6 +30,8 @@ type desktop struct {
 	trays    []*tray.Tray
 	runTray  func(context.Context, *tray.Tray) error
 	told     []string
+
+	identified int
 }
 
 func setup(t *testing.T) *desktop {
@@ -57,6 +59,7 @@ func setup(t *testing.T) *desktop {
 		return d.runTray(ctx, tr)
 	})
 	replace(t, &allowForeground, func() {})
+	replace(t, &identify, func() { d.identified++ })
 	replace(t, &tell, func(text string) { d.told = append(d.told, text) })
 	return d
 }
@@ -76,8 +79,8 @@ func invoke(t *testing.T, args ...string) int {
 func TestWindowStartsTheTray(t *testing.T) {
 	d := setup(t)
 	data := filepath.Join(t.TempDir(), "folder data")
-	if code := invoke(t, "--port", "47801", "--data", data); code != 0 {
-		t.Error(code)
+	if code := invoke(t, "--port", "47801", "--data", data); code != 0 || d.identified != 1 {
+		t.Errorf("code %d, AppUserModelID set %d times", code, d.identified)
 	}
 	if len(d.started) != 1 || !slices.Equal(d.started[0], []string{"tray", "--port", "47801", "--data", data}) {
 		t.Errorf("started %q", d.started)

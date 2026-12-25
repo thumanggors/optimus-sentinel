@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unicode/utf16"
 	"unsafe"
 
@@ -25,6 +26,8 @@ const (
 	wmTimer           = 0x0113
 	wmIcon            = 0x8001 // WM_APP + 1: something happened to the icon
 	wmStop            = 0x8002
+	wmOpen            = 0x8003 // a toast was clicked
+	wmLate            = 0x8004 // a toast failed that Windows had taken
 
 	// What happened, in version 4 of the interface.
 	ninSelect       = 0x0400
@@ -73,21 +76,26 @@ type notifyIconData struct {
 
 // put writes text into a field of notifyIconData, shortened to what fits.
 func put(field []uint16, text string) {
-	units := make([]uint16, 0, len(field))
+	clear(field[copy(field, shorten(text, len(field)-1)):])
+}
+
+// shorten returns at most limit units, and never half of a character.
+func shorten(text string, limit int) []uint16 {
+	var units []uint16
 	for _, r := range text {
 		if r == 0 { // would end the text
 			r = ' '
 		}
 		units = utf16.AppendRune(units, r)
 	}
-	if limit := len(field) - 1; len(units) > limit {
+	if len(units) > limit {
 		units = units[:limit-1]
 		if last := units[len(units)-1]; last >= 0xD800 && last < 0xDC00 { // half of a character
 			units = units[:len(units)-1]
 		}
 		units = append(units, '…')
 	}
-	clear(field[copy(field, units):])
+	return units
 }
 
 // Tray is the icon. Set the fields before Run. OnOpen and OnQuit run on the thread
@@ -98,10 +106,14 @@ type Tray struct {
 
 	hwnd           uintptr // set by Run before anything else uses it
 	taskbarCreated uint32
+	ended          <-chan struct{} // as hwnd; closed when Run has to end
+
+	toasting atomic.Bool // a toast is on its way to Windows
 
 	mu    sync.Mutex
 	icon  uintptr
-	ready bool // the icon is there
+	ready bool             // the icon is there
+	late  []notify.Message // whose toast failed, and that still need a balloon
 }
 
 var errNotReady = errors.New("ikon di area notifikasi belum siap")
@@ -115,7 +127,7 @@ func (t *Tray) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("jendela ikon tidak bisa dibuat: %w", err)
 	}
-	t.hwnd = hwnd
+	t.hwnd, t.ended = hwnd, ctx.Done()
 	t.add()
 	defer t.remove()
 	stop := context.AfterFunc(ctx, func() { postMessage(hwnd, wmStop) })
@@ -142,6 +154,7 @@ func (t *Tray) add() {
 	}
 	if t.ready {
 		killTimer(t.hwnd)
+		t.showLate()
 	} else {
 		setTimer(t.hwnd)
 	}
@@ -164,17 +177,42 @@ func (t *Tray) data(flags uint32) *notifyIconData {
 
 // Notify shows m. It can be called from any goroutine. An error means that it was
 // not shown. No error means only that Windows took it: it may still keep it back.
+//
+// With Do Not Disturb on, Windows 11 keeps every balloon off the screen, whatever its
+// flags are. A critical alert is therefore a toast that asks to get past it, and a
+// balloon only if that is not possible.
 func (t *Tray) Notify(m notify.Message) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.ready {
 		return errNotReady
 	}
+	if m.Critical {
+		t.mu.Unlock() // the thread of the icon must not wait for a toast
+		shown := t.toast(m)
+		t.mu.Lock()
+		if shown {
+			return nil
+		}
+		select {
+		case <-t.ended: // a balloon would go away with the icon
+			return errNotReady
+		default:
+		}
+		if !t.ready {
+			return errNotReady
+		}
+	}
+	return t.balloon(m)
+}
+
+// balloon needs t.mu locked, and the icon.
+func (t *Tray) balloon(m notify.Message) error {
 	d := t.data(nifInfo)
 	put(d.infoTitle[:], m.Title)
 	put(d.info[:], m.Body)
 	d.infoFlags = niifWarning | niifRespectQuietTime
-	if m.Critical { // cannot wait: what is held back is not shown again
+	if m.Critical { // cannot wait: what quiet time holds back is not shown again
 		d.infoFlags = niifError
 	}
 	if !shellNotify(nimModify, d) {
@@ -207,6 +245,12 @@ func (t *Tray) handle(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		t.add()
 	case wmIcon:
 		t.clicked(hwnd, wParam, lParam&0xFFFF)
+	case wmOpen:
+		t.OnOpen()
+	case wmLate:
+		t.mu.Lock()
+		t.showLate()
+		t.mu.Unlock()
 	case wmStop, wmClose:
 		endMenu()
 		destroyWindow(hwnd)

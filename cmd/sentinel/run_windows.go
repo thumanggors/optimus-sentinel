@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -58,11 +59,20 @@ var (
 		const anyProcess = 0xFFFFFFFF
 		pAllowSetForegroundWindow.Call(anyProcess)
 	}
+
+	// identify gives this process the AppUserModelID of the shortcut in the Start Menu,
+	// so that the taskbar takes both for the same program.
+	identify = func() {
+		if id, err := windows.UTF16PtrFromString(tray.AppID); err == nil {
+			pSetAppID.Call(uintptr(unsafe.Pointer(id)))
+		}
+	}
 )
 
 func openWindow(ctx context.Context, o options, _, _ io.Writer) int {
 	// Only a build with a console gets here. There is nothing to save.
 	defer context.AfterFunc(ctx, func() { os.Exit(exitFailed) })()
+	identify()
 
 	if !isTaken(trayMutex) { // of two that start now, the mutex keeps one
 		if err := start(append([]string{"tray"}, o.args()...)...); err != nil {
@@ -218,7 +228,10 @@ func startDetached(args ...string) error {
 	return cmd.Process.Release()
 }
 
-var pAllowSetForegroundWindow = windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow")
+var (
+	pAllowSetForegroundWindow = windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow")
+	pSetAppID                 = windows.NewLazySystemDLL("shell32.dll").NewProc("SetCurrentProcessExplicitAppUserModelID")
+)
 
 func messageBox(text string) {
 	t, err := windows.UTF16PtrFromString(text)
