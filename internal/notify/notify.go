@@ -27,10 +27,10 @@ const (
 
 // Source is implemented by client.Client.
 type Source interface {
-	Notifications(ctx context.Context, after int64) ([]client.Notification, int64, error)
+	Notifications(ctx context.Context, after int64) (client.NotificationPage, error)
 }
 
-// Message is one desktop notification. Its text has no control characters.
+// Message is one desktop notification. Neither text is empty or has control characters.
 type Message struct {
 	Title, Body string
 	Critical    bool
@@ -50,8 +50,8 @@ type Poller struct {
 	lostShown bool
 
 	loaded bool
-	last   int64 // id of the last notification that needs no more attention
-	saved  int64 // what the state file holds, -1 if that is not usable
+	done   position // the last notification that needs no more attention
+	saved  position // what the state file holds, with LastID -1 if that is not usable
 }
 
 // Connected reports whether the last step reached the service. It is false before
@@ -82,17 +82,18 @@ func (p *Poller) Run(ctx context.Context, every time.Duration) {
 // a token should go on at all is for the caller to decide, with errors.Is.
 func (p *Poller) Step(ctx context.Context) error {
 	p.load()
-	list, err := p.fetch(ctx)
+	list, start, err := p.fetch(ctx)
 	if err != nil {
 		if ctx.Err() != nil { // being stopped says nothing about the service
-			return err
+			return errors.Join(err, p.save())
 		}
 		p.connected.Store(false)
-		return errors.Join(err, p.lost())
+		return errors.Join(err, p.lost(), p.save())
 	}
 	p.connected.Store(true)
 	p.lostSince, p.lostShown = time.Time{}, false
 
+	p.done = start
 	err = p.show(ctx, list)
 	return errors.Join(err, p.save())
 }
@@ -117,35 +118,45 @@ func (p *Poller) lost() error {
 	return nil
 }
 
-// fetch returns everything queued after p.last. The service sends a limited number
-// at a time. It fails as a whole, because the number decides how they are shown.
-func (p *Poller) fetch(ctx context.Context) ([]client.Notification, error) {
+// fetch returns everything queued after position, and the position before the first
+// entry of that list, which is another one if the database is another one. The
+// service sends a limited number at a time. It fails as a whole, because the number
+// decides how they are shown.
+func (p *Poller) fetch(ctx context.Context) ([]client.Notification, position, error) {
 	var list []client.Notification
-	after, restarted := p.last, false
+	start, after, restarted := p.done, p.done.LastID, false
 	for {
-		page, latest, err := p.Source.Notifications(ctx, after)
+		page, err := p.Source.Notifications(ctx, after)
 		if err != nil {
-			return nil, err
+			return nil, position{}, err
 		}
-		if latest < after && !restarted { // a new database, which counts from 1 again
+		// A restored backup has the same id, but not all of the entries.
+		other := page.DatabaseID != "" && page.DatabaseID != start.DatabaseID
+		if (other || page.Latest < after) && after > 0 {
+			if restarted { // twice in one step: the next one sorts it out
+				return list, start, nil
+			}
 			list, after, restarted = nil, 0, true
-			p.last = 0
+			start.LastID = 0
 			continue
 		}
+		if other {
+			start.DatabaseID = page.DatabaseID
+		}
 		before := after
-		for _, n := range page {
+		for _, n := range page.Notifications {
 			if n.ID > after {
 				list = append(list, n)
 				after = n.ID
 			}
 		}
-		if after == before || after >= latest {
-			return list, nil
+		if after == before || after >= page.Latest {
+			return list, start, nil
 		}
 	}
 }
 
-// show moves p.last past everything in list that was shown or needs no showing.
+// show moves p.done past everything in list that was shown or needs no showing.
 func (p *Poller) show(ctx context.Context, list []client.Notification) error {
 	now := p.Now()
 	skip := func(n client.Notification) bool {
@@ -166,12 +177,12 @@ func (p *Poller) show(ctx context.Context, list []client.Notification) error {
 		if err != nil {
 			return fmt.Errorf("notifikasi tidak bisa ditampilkan: %w", err)
 		}
-		p.last = list[len(list)-1].ID
+		p.done.LastID = list[len(list)-1].ID
 		return nil
 	}
 	for _, n := range list {
 		if skip(n) {
-			p.last = n.ID
+			p.done.LastID = n.ID
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -180,7 +191,7 @@ func (p *Poller) show(ctx context.Context, list []client.Notification) error {
 		if err := p.Show(message(n)); err != nil {
 			return fmt.Errorf("notifikasi tidak bisa ditampilkan: %w", err)
 		}
-		p.last = n.ID
+		p.done.LastID = n.ID
 		p.save() // an error is not lost: the save at the end of the step tries again
 	}
 	return nil
@@ -190,6 +201,9 @@ func message(n client.Notification) Message {
 	m := Message{Title: "Peringatan: ", Body: clean(n.Message), Critical: n.Severity == "critical"}
 	if m.Critical {
 		m.Title = "Kritis: "
+	}
+	if m.Body == "" { // Windows does not show a message without one
+		m.Body = "Rincian tidak tersedia"
 	}
 	model := ""
 	if n.DeviceModel != nil {
@@ -212,8 +226,10 @@ func clean(s string) string {
 	}, s))
 }
 
-type state struct {
-	LastID *int64 `json:"last_id"`
+// position is how far the user is up to date, and the content of the state file.
+type position struct {
+	LastID     int64  `json:"last_id"`
+	DatabaseID string `json:"database_id,omitempty"` // empty if no service told it yet
 }
 
 // load reads the state file once. Starting from 0 shows some alerts again, which
@@ -227,30 +243,31 @@ func (p *Poller) load() {
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	var s state
-	if err != nil || json.Unmarshal(data, &s) != nil || s.LastID == nil || *s.LastID < 0 {
-		p.saved = -1
+	unusable := position{LastID: -1}
+	read := unusable
+	if err != nil || json.Unmarshal(data, &read) != nil || read.LastID < 0 {
+		p.saved = unusable
 		return
 	}
-	p.last, p.saved = *s.LastID, *s.LastID
+	p.done, p.saved = read, read
 }
 
-// save writes p.last if the file does not hold it yet. After a failure the poller
+// save writes p.done if the file does not hold it yet. After a failure the poller
 // goes on with what it has in memory, and the next step tries again.
 func (p *Poller) save() error {
-	if p.last == p.saved {
+	if p.done == p.saved {
 		return nil
 	}
 	if err := p.write(); err != nil {
 		return fmt.Errorf("keadaan notifikasi tidak bisa disimpan: %w", err)
 	}
-	p.saved = p.last
+	p.saved = p.done
 	return nil
 }
 
 // write replaces the file in one step, so that it is never half written.
 func (p *Poller) write() error {
-	data, err := json.Marshal(state{&p.last})
+	data, err := json.Marshal(p.done)
 	if err != nil {
 		return err
 	}

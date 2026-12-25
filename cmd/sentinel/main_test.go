@@ -90,8 +90,8 @@ func TestHelp(t *testing.T) {
 
 type source func() error
 
-func (s source) Notifications(context.Context, int64) ([]client.Notification, int64, error) {
-	return nil, 0, s()
+func (s source) Notifications(context.Context, int64) (client.NotificationPage, error) {
+	return client.NotificationPage{}, s()
 }
 
 func poller(t *testing.T, s source) *notify.Poller {

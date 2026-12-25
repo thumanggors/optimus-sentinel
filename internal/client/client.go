@@ -4,7 +4,9 @@
 //
 // The proof does not cover the request that follows it on a connection of its own.
 // A program that takes the port in the milliseconds between them can still learn
-// the session key, and answer that request itself. It never learns the token.
+// the session key, and answer that request itself. It never learns the token. An
+// answer to Notifications given that way can also move the position that package
+// notify saves, and so hide alerts from the desktop or repeat them.
 package client
 
 import (
@@ -119,19 +121,23 @@ type Notification struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Notifications returns the notifications queued after the id, oldest first and at
-// most 100 of them, and the id of the newest one there is. To go on, ask again
-// after the last id in the list, not after latest, which may be beyond the list. A
-// latest below after means the database was replaced.
-func (c *Client) Notifications(ctx context.Context, after int64) (list []Notification, latest int64, err error) {
-	var answer struct {
-		Notifications []Notification `json:"notifications"`
-		Latest        int64          `json:"latest_id"`
+// NotificationPage is one answer to Notifications.
+type NotificationPage struct {
+	Notifications []Notification `json:"notifications"` // oldest first, at most 100
+	Latest        int64          `json:"latest_id"`     // of the newest one there is
+	DatabaseID    string         `json:"database_id"`   // empty from an older service
+}
+
+// Notifications returns the notifications queued after the id. To go on, ask again
+// after the last id in the list, not after Latest, which may be beyond the list.
+// Another DatabaseID than before, or a Latest below after, means that the ids belong
+// to another database.
+func (c *Client) Notifications(ctx context.Context, after int64) (NotificationPage, error) {
+	var page NotificationPage
+	if err := c.Get(ctx, fmt.Sprintf("/api/notifications?after=%d", after), &page); err != nil {
+		return NotificationPage{}, err
 	}
-	if err := c.Get(ctx, fmt.Sprintf("/api/notifications?after=%d", after), &answer); err != nil {
-		return nil, 0, err
-	}
-	return answer.Notifications, answer.Latest, nil
+	return page, nil
 }
 
 // forget drops key, unless another call has opened a new session since.

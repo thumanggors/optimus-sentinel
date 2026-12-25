@@ -173,14 +173,15 @@ systemctl --user enable --now sentinel-notify
 - Alert info dan alert yang lebih tua dari 7 hari tidak ditampilkan. Keduanya tetap ada di riwayat dashboard.
 - Lebih dari tiga alert baru sekaligus digabung menjadi satu notifikasi.
 - Bila service tidak bisa dihubungi lebih dari 5 menit, satu notifikasi menyebutkannya.
-- Alert terakhir yang sudah ditampilkan dicatat di `$XDG_STATE_HOME/optimus-sentinel/notify.json`, atau di `~/.local/state` bila variabel itu tidak ada.
+- Alert terakhir yang sudah ditampilkan dicatat di `$XDG_STATE_HOME/optimus-sentinel/notify.json`, atau di `~/.local/state` bila variabel itu tidak ada, bersama ID acak database asalnya. Bila database diganti, alert 7 hari terakhir dari database yang baru ditampilkan.
+- Jangan menjalankan dua `sentinel notify` sekaligus untuk akun yang sama. Tidak ada yang mencegahnya, dan setiap alert akan tampil dua kali.
 
 Kedua perintah menerima `--port <n>` dan `--data <folder>` bila service memakai port atau folder data lain. Untuk unit itu, tambahkan opsinya lewat `systemctl --user edit sentinel-notify`, dengan baris `ExecStart=` kosong sebelum yang baru.
 
 | Kode keluar | Arti |
 |---|---|
 | 0 | Berhasil, atau dihentikan |
-| 1 | Token tidak bisa dibaca, service tidak bisa dihubungi oleh `open`, atau browser tidak bisa dibuka |
+| 1 | Token tidak bisa dibaca, service tidak bisa dihubungi oleh `open`, browser tidak bisa dibuka, atau folder keadaan untuk `notify` tidak diketahui (`XDG_STATE_HOME` dan `HOME` tidak berisi path absolut) |
 | 2 | Perintah atau opsi salah |
 
 Unit itu ikut mulai dan berhenti bersama `graphical-session.target`. Tidak semua desktop menjalankan target itu. Periksa dengan `systemctl --user is-active graphical-session.target`; bila tidak aktif, jalankan `sentinel notify` dari daftar program autostart desktop.

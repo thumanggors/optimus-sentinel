@@ -986,10 +986,12 @@ func TestStatus(t *testing.T) {
 
 func TestNotificationsReportTheLatestID(t *testing.T) {
 	e := newEnv(t)
+	database, err := e.store.DatabaseID()
+	e.must(err)
 	check := func(query string, listed int, latest float64) {
 		t.Helper()
 		got := e.json("GET", "/api/notifications"+query, "")
-		if list := got["notifications"].([]any); len(list) != listed || got["latest_id"] != latest {
+		if list := got["notifications"].([]any); len(list) != listed || got["latest_id"] != latest || got["database_id"] != database {
 			t.Errorf("%q: %v", query, got)
 		}
 	}

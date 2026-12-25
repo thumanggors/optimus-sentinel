@@ -95,6 +95,14 @@ func dsn(path string) string {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// DatabaseID returns the random id that the database got when it was created or
+// upgraded. Ids of rows mean nothing in a database with another one.
+func (s *Store) DatabaseID() (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM database_identity`).Scan(&id)
+	return id, err
+}
+
 // UpsertDevice stores the device under its identity key and returns its id.
 // An empty field, an "unknown" kind or a nil size never replaces a stored value.
 func (s *Store) UpsertDevice(key string, d model.Device) (id string, isNew bool, err error) {

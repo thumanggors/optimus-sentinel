@@ -431,14 +431,15 @@ func TestProxyIsIgnored(t *testing.T) {
 func TestNotifications(t *testing.T) {
 	f, c := start(t)
 	f.answer = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"latest_id": 9, "notifications": [
+		fmt.Fprint(w, `{"latest_id": 9, "database_id": "ab12", "notifications": [
 			{"id": 7, "alert_id": 3, "device_model": "M", "severity": "warning", "state": "open",
 				"message": "pesan", "created_at": "2026-03-10T08:00:00Z"},
 			{"id": 8, "alert_id": 4, "device_model": null}]}`)
 	}
-	list, latest, err := c.Notifications(context.Background(), 6)
-	if err != nil || latest != 9 || len(list) != 2 {
-		t.Fatalf("%+v, %d, %v", list, latest, err)
+	got, err := c.Notifications(context.Background(), 6)
+	list := got.Notifications
+	if err != nil || got.Latest != 9 || got.DatabaseID != "ab12" || len(list) != 2 {
+		t.Fatalf("%+v, %v", got, err)
 	}
 	model := "M"
 	want := Notification{ID: 7, AlertID: 3, DeviceModel: &model, Severity: "warning", State: "open", Message: "pesan",
@@ -451,7 +452,12 @@ func TestNotifications(t *testing.T) {
 	}
 
 	f.answer = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
-	if list, latest, err := c.Notifications(context.Background(), 0); err == nil || list != nil || latest != 0 {
-		t.Errorf("%+v, %d, %v", list, latest, err)
+	if got, err := c.Notifications(context.Background(), 0); err == nil || !reflect.DeepEqual(got, NotificationPage{}) {
+		t.Errorf("%+v, %v", got, err)
+	}
+
+	f.answer = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"latest_id": 9, "notifications": []}`) }
+	if got, err := c.Notifications(context.Background(), 9); err != nil || got.Latest != 9 || got.DatabaseID != "" {
+		t.Errorf("older service: %+v, %v", got, err)
 	}
 }

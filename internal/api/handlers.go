@@ -351,9 +351,14 @@ func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// latest_id only shows a client that the database was replaced, when it is below
-	// after. It says nothing about what was sent: the list is capped, so a client goes
-	// on after the last id in it.
+	// database_id and latest_id only show a client that its after belongs to another
+	// database, or to a later state of this one. They say nothing about what was sent:
+	// the list is capped, so a client goes on after the last id in it.
+	database, err := s.Store.DatabaseID()
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
 	latest, err := s.Store.LatestQueued("desktop")
 	if err != nil {
 		s.internal(w, err)
@@ -377,7 +382,7 @@ func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, toNotification(q, models[q.DeviceID]))
 	}
-	reply(w, map[string]any{"notifications": out, "latest_id": latest})
+	reply(w, map[string]any{"notifications": out, "latest_id": latest, "database_id": database})
 }
 
 func (s *server) settings(w http.ResponseWriter, r *http.Request) {

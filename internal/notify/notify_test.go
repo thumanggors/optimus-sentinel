@@ -23,19 +23,20 @@ var (
 // fakeSource answers like the service, at most page entries at a time.
 type fakeSource struct {
 	list  []client.Notification
+	id    string // of the database
 	page  int
 	err   error
 	calls []int64
-	raw   func(after int64) ([]client.Notification, int64, error) // instead of all that
+	raw   func(after int64) (client.NotificationPage, error) // instead of all that
 }
 
-func (s *fakeSource) Notifications(_ context.Context, after int64) ([]client.Notification, int64, error) {
+func (s *fakeSource) Notifications(_ context.Context, after int64) (client.NotificationPage, error) {
 	s.calls = append(s.calls, after)
 	if s.raw != nil {
 		return s.raw(after)
 	}
 	if s.err != nil {
-		return nil, 0, s.err
+		return client.NotificationPage{}, s.err
 	}
 	var out []client.Notification
 	var latest int64
@@ -45,7 +46,11 @@ func (s *fakeSource) Notifications(_ context.Context, after int64) ([]client.Not
 			out = append(out, n)
 		}
 	}
-	return out, latest, nil
+	return client.NotificationPage{Notifications: out, Latest: latest, DatabaseID: s.id}, nil
+}
+
+func page(id string, latest int64, list ...client.Notification) (client.NotificationPage, error) {
+	return client.NotificationPage{Notifications: list, Latest: latest, DatabaseID: id}, nil
 }
 
 type env struct {
@@ -248,15 +253,152 @@ func TestReplacedDatabaseBetweenPages(t *testing.T) {
 	old := e.source.list
 	e.source.list = nil
 	e.add("critical")
-	e.source.raw = func(after int64) ([]client.Notification, int64, error) {
+	e.source.raw = func(after int64) (client.NotificationPage, error) {
 		if len(e.source.calls) == 1 {
-			return old[:4], 8, nil
+			return page("", 8, old[:4]...)
 		}
-		return e.source.list[min(after, 1):], 1, nil
+		return page("", 1, e.source.list[min(after, 1):]...)
 	}
 	e.step()
 	e.wantShown("Kritis: Drive 1")
 	e.wantSaved(`{"last_id":1}`)
+}
+
+// The ids of the new database have caught up with those of the old one.
+func TestOtherDatabaseWithTheSameIDs(t *testing.T) {
+	e := newEnv(t)
+	e.source.id = "old"
+	e.add("warning", "warning")
+	e.step()
+	e.wantSaved(`{"last_id":2,"database_id":"old"}`)
+	e.shown = nil
+
+	e.source.list, e.source.id = nil, "new"
+	e.add("critical", "info", "warning")
+	e.source.list[2].CreatedAt = t0.Add(-maxAge - time.Hour)
+	e.source.calls = nil
+	e.step()
+	e.wantShown("Kritis: Drive 1")
+	e.wantSaved(`{"last_id":3,"database_id":"new"}`)
+	if !slices.Equal(e.source.calls, []int64{2, 0}) {
+		t.Errorf("asked after %v", e.source.calls)
+	}
+	e.step()
+	e.restart(e.StatePath)
+	e.step()
+	e.wantShown()
+
+	// A restored backup has the same id.
+	e.source.list = e.source.list[:1]
+	e.step()
+	e.wantShown("Kritis: Drive 1")
+	e.wantSaved(`{"last_id":1,"database_id":"new"}`)
+}
+
+func TestStateAndAnswerWithoutADatabaseID(t *testing.T) {
+	e := newEnv(t)
+	e.add("warning")
+	e.step() // an older service
+	e.wantSaved(`{"last_id":1}`)
+	e.wantShown("Peringatan: Drive 1")
+
+	e.source.id = "a"
+	e.restart(e.StatePath)
+	e.step()
+	e.wantShown("Peringatan: Drive 1")
+	e.wantSaved(`{"last_id":1,"database_id":"a"}`)
+
+	e.source.id = "" // the older service again
+	e.add("warning")
+	e.step()
+	e.wantShown("Peringatan: Drive 2")
+	e.wantSaved(`{"last_id":2,"database_id":"a"}`)
+}
+
+func TestFirstAnswerIsNotAskedForTwice(t *testing.T) {
+	e := newEnv(t)
+	e.source.id = "a"
+	e.step()
+	e.wantSaved(`{"last_id":0,"database_id":"a"}`)
+	if len(e.source.calls) != 1 {
+		t.Errorf("asked after %v", e.source.calls)
+	}
+}
+
+func TestOtherDatabaseBetweenPages(t *testing.T) {
+	e := newEnv(t)
+	e.add(slices.Repeat([]string{"warning"}, 8)...)
+	old := e.source.list
+	e.source.list = nil
+	e.add("critical", "warning", "info", "info", "info", "info", "info", "info")
+	e.source.raw = func(after int64) (client.NotificationPage, error) {
+		if len(e.source.calls) == 1 {
+			return page("old", 8, old[:4]...)
+		}
+		return page("new", 8, e.source.list[after:]...)
+	}
+	e.step()
+	e.wantShown("Kritis: Drive 1", "Peringatan: Drive 2")
+	e.wantSaved(`{"last_id":8,"database_id":"new"}`)
+	if !slices.Equal(e.source.calls, []int64{0, 4, 0}) {
+		t.Errorf("asked after %v", e.source.calls)
+	}
+}
+
+// Every answer comes from another database than the one before.
+func TestOneResetPerStep(t *testing.T) {
+	e := newEnv(t)
+	e.add("critical", "critical", "critical")
+	e.source.raw = func(after int64) (client.NotificationPage, error) {
+		return page(fmt.Sprint("db", len(e.source.calls)), 3, e.source.list[after:min(after+1, 3)]...)
+	}
+	e.step()
+	if !slices.Equal(e.source.calls, []int64{0, 1, 0, 1}) {
+		t.Errorf("asked after %v", e.source.calls)
+	}
+	// What is saved belongs together: the id of the third answer and its only entry.
+	e.wantShown("Kritis: Drive 1")
+	e.wantSaved(`{"last_id":1,"database_id":"db3"}`)
+}
+
+func TestResetCountsOnlyWhenTheListWasRead(t *testing.T) {
+	e := newEnv(t)
+	e.source.id = "a"
+	e.add("warning", "warning")
+	e.step()
+	e.shown = nil
+	healthy := e.source.raw
+	e.source.raw = func(after int64) (client.NotificationPage, error) {
+		if after == 0 {
+			return client.NotificationPage{}, client.ErrUnreachable
+		}
+		return page("b", 2)
+	}
+	if err := e.Step(context.Background()); !errors.Is(err, client.ErrUnreachable) {
+		t.Errorf("error %v", err)
+	}
+	e.wantSaved(`{"last_id":2,"database_id":"a"}`)
+	e.source.raw = healthy
+	e.step() // it was the old database after all
+	e.wantShown()
+}
+
+func TestRestartAfterResetWithAFailedShow(t *testing.T) {
+	e := newEnv(t)
+	e.source.id = "a"
+	e.add("warning", "warning")
+	e.step()
+	e.shown = nil
+	e.source.id = "b"
+	e.fail = func(Message) error { return errShow }
+	if err := e.Step(context.Background()); !errors.Is(err, errShow) {
+		t.Errorf("error %v", err)
+	}
+	e.wantSaved(`{"last_id":0,"database_id":"b"}`)
+	e.fail = nil
+	e.restart(e.StatePath)
+	e.step()
+	e.wantShown("Peringatan: Drive 1", "Peringatan: Drive 2")
 }
 
 func TestBacklogIsReadInPages(t *testing.T) {
@@ -276,11 +418,11 @@ func TestLostConnectionBetweenPagesShowsNothingYet(t *testing.T) {
 	e := newEnv(t)
 	e.source.page = 1
 	e.add("warning", "warning")
-	e.source.raw = func(after int64) ([]client.Notification, int64, error) {
+	e.source.raw = func(after int64) (client.NotificationPage, error) {
 		if after == 0 {
-			return e.source.list[:1], 2, nil
+			return page("", 2, e.source.list[:1]...)
 		}
-		return nil, 0, client.ErrUnreachable
+		return client.NotificationPage{}, client.ErrUnreachable
 	}
 	if err := e.Step(context.Background()); !errors.Is(err, client.ErrUnreachable) || e.Connected() {
 		t.Errorf("error %v, connected %v", err, e.Connected())
@@ -294,12 +436,12 @@ func TestLostConnectionBetweenPagesShowsNothingYet(t *testing.T) {
 func TestServerWithoutProgressEndsTheStep(t *testing.T) {
 	one := []client.Notification{{ID: 1, Severity: "warning", Message: "x", CreatedAt: t0}}
 	for name, tc := range map[string]struct {
-		raw   func(after int64) ([]client.Notification, int64, error)
+		raw   func(after int64) (client.NotificationPage, error)
 		shown int
 	}{
-		"same page again":   {func(int64) ([]client.Notification, int64, error) { return one, 50, nil }, 1},
-		"nothing but newer": {func(int64) ([]client.Notification, int64, error) { return nil, 50, nil }, 0},
-		"latest below all":  {func(int64) ([]client.Notification, int64, error) { return nil, -1, nil }, 0},
+		"same page again":   {func(int64) (client.NotificationPage, error) { return page("", 50, one...) }, 1},
+		"nothing but newer": {func(int64) (client.NotificationPage, error) { return page("", 50) }, 0},
+		"latest below all":  {func(int64) (client.NotificationPage, error) { return page("", -1) }, 0},
 	} {
 		e := newEnv(t)
 		e.source.raw = tc.raw
@@ -312,7 +454,7 @@ func TestServerWithoutProgressEndsTheStep(t *testing.T) {
 }
 
 func TestDamagedStateCountsAsZeroAndIsReplaced(t *testing.T) {
-	for _, content := range []string{"", "{", "null", "[]", `{"last_id":"3"}`, `{"last_id":-3}`, `{}`, "\x00\x00"} {
+	for _, content := range []string{"", "{", "null", "[]", `{"last_id":"3"}`, `{"last_id":-3}`, `{}`, `{"last_id":null}`, `{"last_id":3,"database_id":4}`, "\x00\x00"} {
 		e := newEnv(t)
 		if err := os.MkdirAll(filepath.Dir(e.StatePath), 0o700); err != nil {
 			t.Fatal(err)
@@ -348,7 +490,10 @@ func TestUnwritableStateDoesNotRepeat(t *testing.T) {
 	if err := os.Remove(blocked); err != nil {
 		t.Fatal(err)
 	}
-	e.step()
+	e.source.err = client.ErrUnreachable // saving does not need the service
+	if err := e.Step(context.Background()); !errors.Is(err, client.ErrUnreachable) {
+		t.Errorf("error %v", err)
+	}
 	e.wantSaved(`{"last_id":2}`)
 	entries, err := os.ReadDir(blocked)
 	if err != nil || len(entries) != 1 {
@@ -417,9 +562,9 @@ func TestStoppingIsNoLostConnection(t *testing.T) {
 	e := newEnv(t)
 	e.step()
 	ctx, cancel := context.WithCancel(context.Background())
-	e.source.raw = func(int64) ([]client.Notification, int64, error) {
+	e.source.raw = func(int64) (client.NotificationPage, error) {
 		cancel()
-		return nil, 0, fmt.Errorf("%w: %w", client.ErrUnreachable, context.Canceled)
+		return client.NotificationPage{}, fmt.Errorf("%w: %w", client.ErrUnreachable, context.Canceled)
 	}
 	if err := e.Step(ctx); !errors.Is(err, context.Canceled) || !e.Connected() {
 		t.Errorf("error %v, connected %v", err, e.Connected())
@@ -445,6 +590,16 @@ func TestTextOfTheDriveIsCleaned(t *testing.T) {
 	e.source.list[0].DeviceModel, e.source.list[1].DeviceModel = &model, &blank
 	e.step()
 	e.wantShown("Peringatan: A  [31m B \ufffd", "Peringatan: Drive tanpa nama")
+}
+
+func TestBodyIsNeverEmpty(t *testing.T) {
+	e := newEnv(t)
+	e.add("critical")
+	e.source.list[0].Message = "\n"
+	e.step()
+	if len(e.shown) != 1 || e.shown[0].Body != "Rincian tidak tersedia" {
+		t.Errorf("shown %+v", e.shown)
+	}
 }
 
 // The clock in the bubble is a fake one, so nothing waits here.

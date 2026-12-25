@@ -168,6 +168,7 @@ Arti atribut ATA mengikuti konvensi umum, bukan standar yang mengikat vendor. Pe
 | `assessments` | device_id, taken_at, score (boleh null), status, confidence, reasons (JSON), ruleset_version |
 | `alerts` | device_id, rule_id, severity, state, opened_at, resolved_at, last_notified_at |
 | `deliveries` | alert_id, channel, hasil, percobaan |
+| `database_identity` | ID acak database, agar klien notifikasi tahu bila database diganti |
 | `schema_migrations` | versi yang sudah diterapkan |
 
 Identitas drive: model + serial. Bila serial kosong, pakai WWN atau path, dan turunkan keyakinan.
