@@ -72,6 +72,8 @@ Type: files; Name: "{app}\sentineld.exe"
 Type: files; Name: "{app}\sentinel.exe"
 Type: files; Name: "{app}\sentineld.old.exe"
 Type: files; Name: "{app}\sentinel.old.exe"
+Type: files; Name: "{app}\sentineld.del*.exe"
+Type: files; Name: "{app}\sentinel.del*.exe"
 
 [Code]
 const
@@ -85,6 +87,7 @@ const
   { Of ServiceState, besides the values that Windows uses. }
   StateAbsent = 0;
   StateStopped = 1;
+  StateStarting = 2;
   StateRunning = 4;
   StateUnknown = -1;
 
@@ -449,13 +452,41 @@ begin
   Log('Tidak bisa menghapus ' + Name);
 end;
 
-{ Staged is false if the new file could be put in its place at once. }
+{ Gets a program out of the way that is not needed any more. It loses its name first,
+  because a file that is in use can often be renamed but not deleted: an .old.exe must
+  not outlive a success, see ReplaceService. }
+function Discard(const Path, Kind: String): Boolean;
+var
+  I: Integer;
+  Name: String;
+begin
+  Result := not FileExists(Path + Kind);
+  if Result then
+    Exit;
+  for I := 1 to 9 do begin
+    Name := Path + '.del' + IntToStr(I) + '.exe';
+    if not FileExists(Name) or DeleteFile(Name) then begin
+      Result := Rename(Path + Kind, Name);
+      if Result then
+        Remove(Name);
+      Exit;
+    end;
+  end;
+end;
+
+{ Staged is false if the new file could be put in its place at once. An .old.exe that is
+  still there is the version to go back to, and not the program that is replaced now. }
 function SwapIn(const Path: String; const Staged: Boolean): Boolean;
 begin
   if not Staged then
     Result := Remove(Path + '.new.exe') { left by an earlier attempt }
-  else
-    Result := Rename(Path + '.exe', Path + '.old.exe') and Rename(Path + '.new.exe', Path + '.exe');
+  else begin
+    if FileExists(Path + '.old.exe') then
+      Result := Discard(Path, '.exe')
+    else
+      Result := Rename(Path + '.exe', Path + '.old.exe');
+    Result := Result and Rename(Path + '.new.exe', Path + '.exe');
+  end;
 end;
 
 { The new program stays as .new.exe: the uninstaller needs commands that an old one
@@ -463,9 +494,34 @@ end;
 procedure SwapOut(const Path: String);
 begin
   if FileExists(Path + '.old.exe') then begin
-    if FileExists(Path + '.exe') then
+    if FileExists(Path + '.new.exe') then
+      Discard(Path, '.exe')
+    else if FileExists(Path + '.exe') then
       Rename(Path + '.exe', Path + '.new.exe');
     Rename(Path + '.old.exe', Path + '.exe');
+  end;
+end;
+
+{ An .old.exe is there from the exchange until the new service runs. If there is one at
+  the start, the attempt before was interrupted, and it is the last version known to
+  work. The exception is a service that runs: it was created after the exchange, so the
+  attempt did succeed and only the cleaning up is missing. }
+function SettleEarlierAttempt(const App: String; var Interrupted: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  Interrupted := FileExists(App + '\sentineld.old.exe') or FileExists(App + '\sentinel.old.exe');
+  if not Interrupted then
+    Exit;
+  for I := 1 to 60 do begin
+    if ServiceState(False) <> StateStarting then
+      Break;
+    Sleep(1000);
+  end;
+  if ServiceState(False) = StateRunning then begin
+    Interrupted := False;
+    Result := Discard(App + '\sentineld', '.old.exe') and Discard(App + '\sentinel', '.old.exe');
   end;
 end;
 
@@ -473,6 +529,7 @@ end;
 function ReplaceService(const App: String; var Changed: Boolean): String;
 var
   NewExe, Text, Params: String;
+  Interrupted: Boolean;
 begin
   NewExe := App + '\' + ServiceTarget;
   if not Sentineld(NewExe, 'precheck', Account) then begin
@@ -484,13 +541,12 @@ begin
     Result := 'Database di ' + DataDir + ' berasal dari versi Optimus Sentinel yang lebih baru, dan versi {#AppVersion} tidak bisa membukanya.';
     Exit;
   end;
-  { Without a program to replace, an .old.exe is what an interrupted attempt left of the
-    old version. }
-  if (ServiceTarget <> 'sentineld.exe') and not Remove(App + '\sentineld.old.exe') or
-    (AppTarget <> 'sentinel.exe') and not Remove(App + '\sentinel.old.exe') then begin
+  if not SettleEarlierAttempt(App, Interrupted) then begin
     Result := 'File dari pemasangan sebelumnya masih dipakai: ' + App + '\*.old.exe';
     Exit;
   end;
+  { Nothing is monitored then, so from here on Recover can only improve things. }
+  Changed := Interrupted or not HadService;
   AppClosed := True;
   if not Sentineld(NewExe, 'close-app', Text) then begin
     Result := Text;
@@ -598,8 +654,8 @@ begin
     Failure := GetExceptionMessage;
   end;
   if Failure = '' then begin
-    Remove(App + '\sentineld.old.exe');
-    Remove(App + '\sentinel.old.exe');
+    Discard(App + '\sentineld', '.old.exe');
+    Discard(App + '\sentinel', '.old.exe');
     WizardForm.StatusLabel.Caption := 'Memeriksa database...';
     Details := WithoutDatabase(App, False);
     if Details <> '' then begin
