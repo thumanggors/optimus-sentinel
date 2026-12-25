@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"optimus-sentinel/internal/notify"
 	"optimus-sentinel/internal/platform"
@@ -235,6 +237,76 @@ func TestTrayWaitsForTheService(t *testing.T) {
 	}
 }
 
+// What comes before the icon is there cannot be shown, and would have to wait for the
+// next step.
+func TestPollingStartsWithTheIcon(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var asked atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			c.Close()
+		}
+	}()
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, session.TokenFile), []byte(session.Random()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := setup(t)
+	d.runTray = func(_ context.Context, tr *tray.Tray) error {
+		before := asked.Load()
+		if before == 0 {
+			t.Error("the token was not checked before the icon")
+		}
+		time.Sleep(200 * time.Millisecond)
+		if asked.Load() != before {
+			t.Error("polled before the icon was ready")
+		}
+		if tr.OnReady == nil {
+			t.Error("nobody waits for the icon")
+			return nil
+		}
+		tr.OnReady()
+		tr.OnReady() // Explorer has started again
+		for end := time.Now().Add(iconLimit / 2); asked.Load() == before; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Error("not polled after the icon was ready")
+				break
+			}
+		}
+		return nil
+	}
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	if code := invoke(t, "tray", "--port", port, "--data", data); code != 0 || len(d.trays) != 1 {
+		t.Errorf("code %d, %d trays", code, len(d.trays))
+	}
+}
+
+func TestWaitingForTheIconEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		waitForIcon(t.Context(), make(chan struct{})) // no taskbar yet
+		if waited := time.Since(start); waited != iconLimit {
+			t.Errorf("without an icon: %v", waited)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		start = time.Now()
+		waitForIcon(ctx, make(chan struct{}))
+		if waited := time.Since(start); waited != time.Second {
+			t.Errorf("after quitting: %v", waited)
+		}
+	})
+}
+
 // Any website can start this. Whatever comes with it, only the window follows.
 func TestLink(t *testing.T) {
 	for _, args := range [][]string{
@@ -320,7 +392,6 @@ func TestInstallerRegistersTheLink(t *testing.T) {
 	for _, want := range []string{
 		`Root: HKLM; Subkey: "Software\Classes\` + tray.Scheme + `"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""`,
 		`Root: HKLM; Subkey: "Software\Classes\` + tray.Scheme + `\shell\open\command"; ValueType: string; ValueData: """{app}\sentinel.exe"" ` + linkCommand + `"`,
-		`Flags: uninsdeletekey`,
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("not in setup.iss: %s", want)

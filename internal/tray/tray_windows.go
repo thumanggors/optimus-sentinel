@@ -1,5 +1,5 @@
 // Package tray shows the icon of the program in the notification area of Windows,
-// and alerts as notifications of that icon.
+// and alerts as notifications.
 package tray
 
 import (
@@ -107,9 +107,13 @@ type Tray struct {
 	OnOpen, OnQuit, OnAllow func()
 
 	// Link says that an address of Scheme opens the same window as OnOpen. A click on a
-	// critical alert then works from the notification list too, also after this process
+	// toast then works from the notification list too, also after this process
 	// has ended. Without it, only a click on the screen is certain to reach OnOpen.
 	Link bool
+
+	// OnReady is called each time the icon has been added, also after Explorer has started
+	// again. As with the others, it must not wait. It may be nil.
+	OnReady func()
 
 	hwnd           uintptr // set by Run before anything else uses it
 	taskbarCreated uint32
@@ -142,8 +146,15 @@ func (t *Tray) Run(ctx context.Context) error {
 	return messageLoop()
 }
 
-// add shows the icon. When a user logs on, the taskbar may not be there yet.
 func (t *Tray) add() {
+	if t.addIcon() && t.OnReady != nil {
+		t.OnReady()
+	}
+}
+
+// addIcon tells whether the icon is there. When a user logs on, the taskbar may not be
+// there yet.
+func (t *Tray) addIcon() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.icon != 0 {
@@ -165,6 +176,7 @@ func (t *Tray) add() {
 	} else {
 		setTimer(t.hwnd)
 	}
+	return t.ready
 }
 
 func (t *Tray) remove() {
@@ -185,30 +197,32 @@ func (t *Tray) data(flags uint32) *notifyIconData {
 // Notify shows m. It can be called from any goroutine. An error means that it was
 // not shown. No error means only that Windows took it: it may still keep it back.
 //
-// With Do Not Disturb on, Windows 11 keeps every balloon off the screen, whatever its
-// flags are. A critical alert is therefore a toast that asks to get past it, and a
-// balloon only if that is not possible.
+// Every message is a toast, because a click on a balloon in the notification list does
+// not reach this process. A critical one also asks to get past Do Not Disturb. Without a
+// toast there is a balloon, which Windows 11 always keeps back in that mode.
+//
+// If the user has switched off the notifications of this program, only a critical message
+// still becomes a balloon. That has another sender in Windows, so for all others it would
+// get around the choice of the user, and they count as shown.
 func (t *Tray) Notify(m notify.Message) error {
+	t.mu.Lock()
+	ready := t.ready
+	t.mu.Unlock() // the thread of the icon must not wait for a toast
+	if !ready {
+		return errNotReady
+	}
+	if t.toast(m) {
+		return nil
+	}
+	select {
+	case <-t.ended: // a balloon would go away with the icon
+		return errNotReady
+	default:
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.ready {
 		return errNotReady
-	}
-	if m.Critical {
-		t.mu.Unlock() // the thread of the icon must not wait for a toast
-		shown := t.toast(m)
-		t.mu.Lock()
-		if shown {
-			return nil
-		}
-		select {
-		case <-t.ended: // a balloon would go away with the icon
-			return errNotReady
-		default:
-		}
-		if !t.ready {
-			return errNotReady
-		}
 	}
 	return t.balloon(m)
 }

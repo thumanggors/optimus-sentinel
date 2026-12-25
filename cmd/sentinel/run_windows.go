@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -40,6 +41,7 @@ const (
 	windowMutex = `Local\OptimusSentinelWindow`
 
 	otherWindowLimit = 10 * time.Second
+	iconLimit        = 5 * time.Second // the taskbar may come later, or never
 )
 
 var commands = map[string]command{"": openWindow, "tray": showTray, linkCommand: openLink}
@@ -113,7 +115,7 @@ func openWindow(ctx context.Context, o options, _, _ io.Writer) int {
 	return showWindow(ctx, o, tell)
 }
 
-// openLink runs after a click on a critical alert, but any website or program can cause
+// openLink runs after a click on a toast, but any website or program can cause
 // it too. So it only shows the window: no message, and no tray that the user has ended.
 func openLink(ctx context.Context, o options, _, _ io.Writer) int {
 	return showWindow(ctx, o, func(string) {})
@@ -199,7 +201,8 @@ func showTray(ctx context.Context, o options, _, _ io.Writer) int {
 	ctx, quit := context.WithCancel(ctx)
 	defer quit()
 
-	t := &tray.Tray{OnQuit: quit, Link: linkOpensThis(o), OnOpen: func() {
+	ready := make(chan struct{})
+	t := &tray.Tray{OnQuit: quit, Link: linkOpensThis(o), OnReady: sync.OnceFunc(func() { close(ready) }), OnOpen: func() {
 		allowForeground()
 		if err := start(o.args()...); err != nil {
 			go tell("Jendela tidak bisa dibuka. " + err.Error())
@@ -220,6 +223,7 @@ func showTray(ctx context.Context, o options, _, _ io.Writer) int {
 	go func() {
 		defer close(polled)
 		defer quit() // if the token has gone since
+		waitForIcon(ctx, ready)
 		poll(ctx, p, func(error) { t.SetTooltip(tooltip(p)) })
 	}()
 	err = runTray(t, ctx)
@@ -229,6 +233,18 @@ func showTray(ctx context.Context, o options, _, _ io.Writer) int {
 		return exitFailed
 	}
 	return 0
+}
+
+// waitForIcon ends when messages can be shown. Without a taskbar it ends all the same, so
+// that the connection is watched.
+func waitForIcon(ctx context.Context, ready <-chan struct{}) {
+	limit := time.NewTimer(iconLimit)
+	defer limit.Stop()
+	select {
+	case <-ready:
+	case <-limit.C:
+	case <-ctx.Done():
+	}
 }
 
 func tooltip(p *notify.Poller) string {

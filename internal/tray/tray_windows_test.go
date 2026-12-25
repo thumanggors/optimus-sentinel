@@ -170,6 +170,23 @@ func TestIconThatIsAlreadyThere(t *testing.T) {
 	}
 }
 
+func TestReadyIsTold(t *testing.T) {
+	tr, d, _ := setup(t)
+	ready := 0
+	tr.OnReady = func() {
+		tr.SetTooltip("dari OnReady") // the lock is free
+		ready++
+	}
+	d.down = true
+	if tr.add(); ready != 0 {
+		t.Error("told without an icon")
+	}
+	d.down = false
+	if tr.handle(9, wmTimer, 0, 0); ready != 1 {
+		t.Errorf("told %d times", ready)
+	}
+}
+
 func TestTaskbarCreated(t *testing.T) {
 	tr, d, _ := setup(t)
 	tr.add()

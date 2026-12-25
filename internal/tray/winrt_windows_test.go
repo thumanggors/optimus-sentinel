@@ -4,6 +4,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -112,20 +113,27 @@ func TestTextNeverBecomesXML(t *testing.T) {
 // Without the link a click may only go to this process, never to the installed program.
 func TestLinkOfAToast(t *testing.T) {
 	apartment(t)
-	for link, want := range map[bool][]xml.Attr{
-		false: {{Name: xml.Name{Local: "scenario"}, Value: "urgent"}},
-		true: {{Name: xml.Name{Local: "scenario"}, Value: "urgent"},
-			{Name: xml.Name{Local: "activationType"}, Value: "protocol"},
-			{Name: xml.Name{Local: "launch"}, Value: "optimus-sentinel:open"}},
+	urgent := []xml.Attr{{Name: xml.Name{Local: "scenario"}, Value: "urgent"}}
+	protocol := []xml.Attr{{Name: xml.Name{Local: "activationType"}, Value: "protocol"},
+		{Name: xml.Name{Local: "launch"}, Value: "optimus-sentinel:open"}}
+	for _, tc := range []struct {
+		m    notify.Message
+		link bool
+		want []xml.Attr
+	}{
+		{critical, false, urgent},
+		{critical, true, slices.Concat(urgent, protocol)},
+		{warning, false, nil}, // with the scenario it would get past Do Not Disturb
+		{warning, true, protocol},
 	} {
 		var toast struct {
 			Attrs []xml.Attr `xml:",any,attr"`
 		}
-		if err := xml.Unmarshal([]byte(documentText(t, critical, link)), &toast); err != nil {
+		if err := xml.Unmarshal([]byte(documentText(t, tc.m, tc.link)), &toast); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(toast.Attrs, want) {
-			t.Errorf("link %v: %v", link, toast.Attrs)
+		if !slices.Equal(toast.Attrs, tc.want) {
+			t.Errorf("%s link %v: %v", tc.m.Title, tc.link, toast.Attrs)
 		}
 	}
 }
@@ -149,17 +157,21 @@ func TestHandlersLiveAsLongAsTheToast(t *testing.T) {
 		return n
 	}
 	before := count()
-	toast, err := newToast(critical, false, func() {}, func() {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime.GC()
-	if got := count(); got != before+2 {
-		t.Errorf("%d handlers for one toast", got-before)
-	}
-	toast.drop()
-	if got := count(); got != before {
-		t.Errorf("%d handlers left", got-before)
+	// With a link Windows starts the program itself. A handler for the click would start
+	// it a second time.
+	for link, want := range map[bool]int{false: 2, true: 1} {
+		toast, err := newToast(critical, link, func() {}, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime.GC()
+		if got := count() - before; got != want || (toast.activated == 0) != link || toast.failed == 0 {
+			t.Errorf("link %v: %d handlers for one toast", link, got)
+		}
+		toast.drop()
+		if got := count(); got != before {
+			t.Errorf("link %v: %d handlers left", link, got-before)
+		}
 	}
 }
 
@@ -257,8 +269,12 @@ func TestSettingOfTheSender(t *testing.T) {
 		{0, errorNotFound, true}, // registered, but there was no toast yet
 		{0, hresult(windows.E_ACCESSDENIED), false},
 	} {
-		if err := allowed(tc.setting, tc.err); (err == nil) != tc.ok {
+		err := allowed(tc.setting, tc.err)
+		if (err == nil) != tc.ok {
 			t.Errorf("%d, %v: %v", tc.setting, tc.err, err)
+		}
+		if byUser := tc.setting == 1 || tc.setting == 2; errors.Is(err, errSwitchedOff) != byUser {
+			t.Errorf("%d, %v: by the user: %v", tc.setting, tc.err, !byUser)
 		}
 	}
 }
@@ -271,7 +287,7 @@ func TestKeptToasts(t *testing.T) {
 		return n
 	}
 	before := count()
-	var last *urgentToast
+	var last *windowsToast
 	for range keptToasts + 3 {
 		toast, err := newToast(critical, false, func() {}, func() {})
 		if err != nil {

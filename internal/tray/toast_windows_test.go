@@ -2,6 +2,7 @@ package tray
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -13,7 +14,10 @@ import (
 	"optimus-sentinel/internal/notify"
 )
 
-var critical = notify.Message{Title: "Kritis: Drive", Body: "Sektor rusak", Critical: true}
+var (
+	critical = notify.Message{Title: "Kritis: Drive", Body: "Sektor rusak", Critical: true}
+	warning  = notify.Message{Title: "Peringatan: Drive", Body: "Suhu 71 °C"}
+)
 
 // toasts stands in for the toasts of Windows. Messages to the window wait in posted.
 type toasts struct {
@@ -62,18 +66,17 @@ func (w *toasts) deliver(tr *Tray) {
 	}
 }
 
-func TestCriticalIsAToast(t *testing.T) {
-	tr, d, w, _ := setupToasts(t)
-	for range 3 { // directly after each other, as the poller does
-		if err := tr.Notify(critical); err != nil {
-			t.Fatal(err)
+func TestEveryMessageIsAToast(t *testing.T) {
+	for _, m := range []notify.Message{critical, warning} {
+		tr, d, w, _ := setupToasts(t)
+		for range 3 { // directly after each other, as the poller does
+			if err := tr.Notify(m); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if w.shown != 3 || w.closed != 3 || w.hidden != 0 || w.message != critical || len(d.calls) != 0 {
-		t.Errorf("%+v, balloons %v", w, d.calls)
-	}
-	if err := tr.Notify(notify.Message{Title: "a", Body: "b"}); err != nil || w.shown != 3 || len(d.calls) != 1 {
-		t.Errorf("a warning: %v, %d toasts, balloons %v", err, w.shown, d.calls)
+		if w.shown != 3 || w.closed != 3 || w.hidden != 0 || w.message != m || len(d.calls) != 0 {
+			t.Errorf("%+v, balloons %v", w, d.calls)
+		}
 	}
 }
 
@@ -93,14 +96,16 @@ func TestBalloonInsteadOfTheToast(t *testing.T) {
 		"failed event and show": func(w *toasts) { w.inShow = func() { w.failed() }; w.showErr = errors.New("x") },
 		"failed event in show":  func(w *toasts) { w.inShow = func() { w.failed() } },
 	} {
-		tr, d, w, _ := setupToasts(t)
-		breakIt(w)
-		if err := tr.Notify(critical); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-		w.deliver(tr)
-		if len(d.calls) != 1 || text(d.last.infoTitle[:]) != critical.Title || d.last.infoFlags != niifError {
-			t.Errorf("%s: balloons %v, %+v", name, d.calls, d.last)
+		for m, flags := range map[notify.Message]uint32{critical: niifError, warning: niifWarning | niifRespectQuietTime} {
+			tr, d, w, _ := setupToasts(t)
+			breakIt(w)
+			if err := tr.Notify(m); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			w.deliver(tr)
+			if len(d.calls) != 1 || text(d.last.infoTitle[:]) != m.Title || d.last.infoFlags != flags {
+				t.Errorf("%s: balloons %v, %+v", name, d.calls, d.last)
+			}
 		}
 	}
 
@@ -108,6 +113,22 @@ func TestBalloonInsteadOfTheToast(t *testing.T) {
 	w.showErr, d.down = errors.New("x"), true
 	if tr.Notify(critical) == nil {
 		t.Error("neither was shown, and Notify claims success")
+	}
+}
+
+// The balloon has another sender in Windows, so it would get around the choice of the user.
+func TestSenderSwitchedOff(t *testing.T) {
+	for m, balloons := range map[notify.Message]int{critical: 1, warning: 0} {
+		tr, d, w, _ := setupToasts(t)
+		prepareToast = func(notify.Message, bool, func(), func()) (*preparedToast, error) {
+			return nil, fmt.Errorf("x: %w", errSwitchedOff)
+		}
+		if err := tr.Notify(m); err != nil { // an error would repeat the message for ever
+			t.Errorf("%s: %v", m.Title, err)
+		}
+		if w.deliver(tr); len(d.calls) != balloons {
+			t.Errorf("%s: balloons %v", m.Title, d.calls)
+		}
 	}
 }
 
@@ -264,6 +285,10 @@ func TestInstallerHasTheSameIDs(t *testing.T) {
 		t.Errorf("Startup: %q", startup)
 	}
 
+	root := `(?m)^Root: HKLM; Subkey: "Software\\Classes\\` + Scheme + `";.*; Flags: uninsdeletekey$`
+	if n := len(regexp.MustCompile(root).FindAllString(strings.ReplaceAll(string(data), "\r", ""), -1)); n != 1 {
+		t.Errorf("%d entries remove the key of the scheme with everything in it", n)
+	}
 	keys := regexp.MustCompile(`(?m)^Root: HKLM; Subkey: "Software\\Classes\\([^"\\]*)`).FindAllStringSubmatch(string(data), -1)
 	if len(keys) != 3 {
 		t.Errorf("%d registry entries", len(keys))

@@ -54,12 +54,13 @@ const (
 
 	// Nothing from outside may ever be put into this text: the document gets the title
 	// and the body afterwards, as text.
-	toastXML     = `<toast scenario="urgent">` + toastVisual
-	linkToastXML = `<toast scenario="urgent" activationType="protocol" launch="` + Scheme + `:open">` + toastVisual
-	toastVisual  = `<visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>`
+	toastUrgent = ` scenario="urgent"`
+	toastLink   = ` activationType="protocol" launch="` + Scheme + `:open"`
+	toastVisual = `<visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>`
 
 	// With these a document stays below 5 KB, also if every character is a '&', which
-	// takes five bytes. That is the limit for tiles; none is documented for toasts.
+	// takes five bytes. That is the limit of Windows for the whole XML, see the
+	// documentation of Notifications Visualizer.
 	maxToastTitle = 128
 	maxToastBody  = 512
 
@@ -261,6 +262,9 @@ func registered(id string) error {
 	return nil
 }
 
+// errSwitchedOff means that the user wants no notifications of this program, or none at all.
+var errSwitchedOff = errors.New("notifikasi dimatikan pengguna")
+
 // allowed interprets the answer of a notifier about its setting. Windows has none
 // before the first toast of a program, and says the same about an unknown program.
 // So this alone would either refuse the first toast for ever, or trust an id that
@@ -271,7 +275,9 @@ func allowed(setting int32, err error) error {
 		return nil
 	case err != nil:
 		return err
-	case setting != 0: // NotificationSetting_Enabled
+	case setting == 1, setting == 2: // DisabledForApplication, DisabledForUser
+		return errSwitchedOff
+	case setting != 0: // Enabled
 		return fmt.Errorf("notifikasi dimatikan, alasan %d", setting)
 	}
 	return nil
@@ -330,10 +336,14 @@ func toastDocument(m notify.Message, link bool) (*object, error) {
 		return nil, err
 	}
 	defer io.release()
-	text := toastXML
-	if link {
-		text = linkToastXML
+	text := "<toast"
+	if m.Critical {
+		text += toastUrgent
 	}
+	if link {
+		text += toastLink
+	}
+	text += ">" + toastVisual
 	if err := withString(units(text), func(h uintptr) error { return io.call(docIOLoad, h) }); err != nil {
 		return nil, err
 	}
@@ -381,15 +391,15 @@ func setText(list *object, i int, text []uint16) error {
 	return withString(text, func(h uintptr) error { return content.call(nodePutText, h) })
 }
 
-// urgentToast is an IToastNotification with its handlers, which Windows calls on
+// windowsToast is an IToastNotification with its handlers, which Windows calls on
 // threads of its own.
-type urgentToast struct {
+type windowsToast struct {
 	*object
 	activated, failed int64 // what removes the handlers
 }
 
 // drop has to remove the handlers: with one, a toast holds references to itself.
-func (t *urgentToast) drop() {
+func (t *windowsToast) drop() {
 	if t.activated != 0 {
 		t.call(toastRemoveActivated, uintptr(t.activated))
 	}
@@ -399,7 +409,9 @@ func (t *urgentToast) drop() {
 	t.release()
 }
 
-func newToast(m notify.Message, link bool, clicked, failed func()) (*urgentToast, error) {
+// newToast does not use clicked if there is a link: Windows reports the click as well,
+// and the window would be opened twice.
+func newToast(m notify.Message, link bool, clicked, failed func()) (*windowsToast, error) {
 	doc, err := toastDocument(m, link)
 	if err != nil {
 		return nil, err
@@ -415,8 +427,10 @@ func newToast(m notify.Message, link bool, clicked, failed func()) (*urgentToast
 	if made, err = got(made, err); err != nil {
 		return nil, err
 	}
-	toast := &urgentToast{object: made}
-	toast.activated, err = toast.on(toastAddActivated, iidActivated, clicked)
+	toast := &windowsToast{object: made}
+	if !link {
+		toast.activated, err = toast.on(toastAddActivated, iidActivated, clicked)
+	}
 	if err == nil {
 		toast.failed, err = toast.on(toastAddFailed, iidFailed, failed)
 	}
@@ -429,20 +443,20 @@ func newToast(m notify.Message, link bool, clicked, failed func()) (*urgentToast
 
 // kept are the toasts that were shown last, because a click in the notification list
 // may come much later. Only one goroutine at a time uses it, see Tray.toast.
-var kept []*urgentToast
+var kept []*windowsToast
 
-func keep(toast *urgentToast) {
+func keep(toast *windowsToast) {
 	kept = append(kept, toast)
 	if len(kept) > keptToasts {
 		kept[0].drop()
-		kept = append([]*urgentToast(nil), kept[1:]...)
+		kept = append([]*windowsToast(nil), kept[1:]...)
 	}
 }
 
-// prepareUrgent does everything that comes before showing a toast. The caller has
+// prepareWindowsToast does everything that comes before showing a toast. The caller has
 // locked the thread and stays on it until close.
-func prepareUrgent(m notify.Message, link bool, clicked, failed func()) (*preparedToast, error) {
-	if build := windows.RtlGetVersion().BuildNumber; build < urgentBuild {
+func prepareWindowsToast(m notify.Message, link bool, clicked, failed func()) (*preparedToast, error) {
+	if build := windows.RtlGetVersion().BuildNumber; m.Critical && build < urgentBuild {
 		return nil, fmt.Errorf("Windows build %d belum mengenal notifikasi penting", build)
 	}
 	leave, err := enterApartment()

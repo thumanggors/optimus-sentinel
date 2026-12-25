@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"errors"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -17,7 +18,7 @@ const AppID = "OptimusSentinel.OptimusSentinel"
 // window, whatever else it says.
 const Scheme = "optimus-sentinel"
 
-// toastTimeout is how long a critical alert may wait for the toast. The first one
+// toastTimeout is how long a message may wait for the toast. The first one
 // after logon can take a while.
 const toastTimeout = 10 * time.Second
 
@@ -28,9 +29,9 @@ type preparedToast struct {
 }
 
 // prepareToast is replaced in tests, which show nothing.
-var prepareToast = prepareUrgent
+var prepareToast = prepareWindowsToast
 
-// Who brings a critical message to the user. It changes from undecided to one of the
+// Who brings a message to the user. It changes from undecided to one of the
 // others, and from byToast to byBalloon if the toast fails later.
 const (
 	undecided = iota
@@ -38,8 +39,7 @@ const (
 	byBalloon
 )
 
-// toast shows m as a toast that gets past Do Not Disturb. It returns false if the
-// caller has to show the balloon. Windows can keep a call waiting, so it runs on a
+// toast shows m as a toast. It returns false if the caller has to show the balloon. Windows can keep a call waiting, so it runs on a
 // goroutine of its own; while one hangs, there are no further toasts.
 func (t *Tray) toast(m notify.Message) bool {
 	if !t.toasting.CompareAndSwap(false, true) {
@@ -63,6 +63,9 @@ func (t *Tray) toast(m notify.Message) bool {
 		defer runtime.UnlockOSThread()
 		p, err := prepareToast(m, t.Link, clicked, failed)
 		if err != nil {
+			if errors.Is(err, errSwitchedOff) && !m.Critical { // see Notify
+				by.CompareAndSwap(undecided, byToast)
+			}
 			return
 		}
 		defer p.close()
