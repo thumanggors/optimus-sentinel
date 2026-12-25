@@ -65,6 +65,10 @@ folder data. Di Linux keduanya hanya menampilkan langkah untuk systemd.
 Perintah berikut dipakai oleh installer Windows:
   precheck    memeriksa apakah install dengan --session-user dan folder data yang
               sudah ada akan diterima, tanpa mengubah apa pun, lalu menampilkan akunnya
+  check-data [--wait]
+              memeriksa, tanpa mengubah apa pun, apakah database cocok dengan versi
+              program ini dan sedang dipakai service; dengan --wait menunggu sampai
+              15 detik
   close-app   menutup sentinel.exe dari folder program ini di semua sesi pengguna
   delete-data --yes
               menghapus folder data beserta histori dan pengaturannya, hanya bila
@@ -82,6 +86,7 @@ var (
 	installService   = service.Install
 	uninstallService = service.Uninstall
 	precheck         = service.Precheck
+	checkData        = service.CheckData
 	closeApp         = service.CloseApp
 	deleteData       = service.DeleteData
 )
@@ -113,7 +118,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	case "once":
 	case "run":
 		return runService(ctx, args[1:], misuse, stdout, stderr, started)
-	case "install", "uninstall", "precheck", "close-app", "delete-data":
+	case "install", "uninstall", "precheck", "check-data", "close-app", "delete-data":
 		if service.ManualSteps != "" {
 			fmt.Fprint(stderr, service.ManualSteps)
 			return exitUsage
@@ -283,7 +288,8 @@ func support(name string, args []string, misuse func(string) int, stdout, stderr
 	if name == "delete-data" {
 		allowed = []string{"--yes"}
 	}
-	if !slices.Equal(args, allowed) {
+	wait := name == "check-data" && slices.Equal(args, []string{"--wait"})
+	if !wait && !slices.Equal(args, allowed) {
 		return misuse(strings.Join(append([]string{"pemakaian yang benar: sentineld", name}, allowed...), " "))
 	}
 	var done string
@@ -292,6 +298,10 @@ func support(name string, args []string, misuse func(string) int, stdout, stderr
 	case "precheck": // the installer reads the account from this
 		done, err = precheck()
 		done = printable(done)
+	case "check-data": // the installer reads these lines
+		var s store.State
+		s, err = checkData(wait)
+		done = fmt.Sprintf("state=%s\nin-use=%s\nbackup=%s", schemaState(s), map[bool]string{true: "yes", false: "no"}[s.InUse], printable(s.Backup))
 	case "close-app":
 		var n int
 		n, err = closeApp()
@@ -306,6 +316,18 @@ func support(name string, args []string, misuse func(string) int, stdout, stderr
 	}
 	fmt.Fprintln(stdout, done)
 	return 0
+}
+
+func schemaState(s store.State) string {
+	switch {
+	case !s.Exists:
+		return "missing"
+	case s.Version < s.Supported:
+		return "older"
+	case s.Version > s.Supported:
+		return "newer"
+	}
+	return "ready"
 }
 
 func openStore(path string) (*store.Store, error) {

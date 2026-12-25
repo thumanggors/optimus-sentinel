@@ -13,6 +13,8 @@
   #error BuildDir is missing, use build.ps1
 #endif
 
+#define NoDatabase "Service berjalan tanpa database: dashboard, histori, dan notifikasi desktop tidak berfungsi. Hanya alert kritis yang dikirim, lewat webhook bila sudah diatur."
+
 [Setup]
 AppId=OptimusSentinel
 AppName=Optimus Sentinel
@@ -25,7 +27,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 PrivilegesRequired=admin
-; Only here can no user change the program that runs as SYSTEM. CheckFolder refuses /DIR.
+; Only here can no user change the program that runs as SYSTEM. PrepareToInstall refuses /DIR.
 DefaultDirName={autopf}\OptimusSentinel
 DisableDirPage=yes
 UsePreviousAppDir=no
@@ -47,6 +49,10 @@ OutputBaseFilename=OptimusSentinel-Setup-{#AppVersion}
 
 [Languages]
 Name: "id"; MessagesFile: "compiler:Default.isl,Indonesian.isl"
+
+[Dirs]
+; Also if the folder was made by hand.
+Name: "{app}"; Flags: uninsalwaysuninstall
 
 [Files]
 Source: "{#BuildDir}\sentineld.exe"; DestDir: "{app}"; DestName: "{code:Target|sentineld}"; Flags: ignoreversion
@@ -71,7 +77,10 @@ Type: files; Name: "{app}\sentinel.old.exe"
 const
   ServiceName = 'OptimusSentinel';
   ServiceKey = 'SYSTEM\CurrentControlSet\Services\OptimusSentinel';
+  SetupRuns = 'Global\OptimusSentinelSetup'; { as SetupMutex }
+
   FailedExitCode = 10;
+  NoDatabaseExitCode = 11;
 
   { Of ServiceState, besides the values that Windows uses. }
   StateAbsent = 0;
@@ -83,6 +92,10 @@ const
   SERVICE_QUERY_STATUS = 4;
   SERVICE_START = $10;
   ERROR_SERVICE_DOES_NOT_EXIST = 1060;
+
+  WTS_CURRENT_SESSION = $FFFFFFFF;
+  WTSUserName = 5;
+  WTSDomainName = 7;
 
 type
   TServiceStatus = record
@@ -100,14 +113,22 @@ external 'StartServiceW@advapi32.dll stdcall';
 function CloseServiceHandle(Handle: THandle): BOOL;
 external 'CloseServiceHandle@advapi32.dll stdcall';
 
+function WTSQuerySessionInformation(Server: NativeInt; Session: DWORD; InfoClass: Integer; var Buffer: NativeInt; var Bytes: DWORD): BOOL;
+external 'WTSQuerySessionInformationW@{sys}\wtsapi32.dll stdcall setuponly';
+procedure WTSFreeMemory(Memory: NativeInt);
+external 'WTSFreeMemory@{sys}\wtsapi32.dll stdcall setuponly';
+
 var
   { What PrepareToInstall found. }
   HadService, HadData, UseData: Boolean;
   ServiceTarget, AppTarget: String;
 
-  Account: String; { who may read the API token, from precheck }
-  Failure: String; { why the new version does not run; empty after a success }
-  State: String;   { what that means for the user }
+  Account: String;     { who may read the API token, from precheck }
+  AppClosed: Boolean;  { also if only some could be closed }
+  Failure: String;     { why the new version does not run; empty after a success }
+  Unrestored: String;  { why the old version does not run either, if that is known }
+  TokenMoved: Boolean; { the old version was installed again, for Account }
+  State: String;       { what does not work now; empty if everything does }
 
 { ServiceState can also start the service, if it is stopped. }
 function ServiceState(const Start: Boolean): Integer;
@@ -143,17 +164,28 @@ begin
   end;
 end;
 
-{ A deleted service stays until every program has closed its handles to it. }
-function ServiceGone: Boolean;
+{ A deleted service stays until every program has closed its handles to it. Without it
+  the drives are not monitored, so with Ask the user gets the chance to help. }
+function ServiceGone(const Ask: Boolean): Boolean;
 var
   I: Integer;
 begin
-  for I := 1 to 60 do begin
-    Result := ServiceState(False) = StateAbsent;
-    if Result then
-      Exit;
-    Sleep(500);
-  end;
+  repeat
+    for I := 1 to 60 do begin
+      Result := ServiceState(False) = StateAbsent;
+      if Result then
+        Exit;
+      Sleep(500);
+    end;
+  until not Ask or WizardSilent or (SuppressibleMsgBox('Windows belum selesai menghapus service Optimus Sentinel yang lama, ' +
+    'biasanya karena jendela Services atau Task Manager masih terbuka.' + #13#10#13#10 +
+    'Tutup jendela itu, juga di sesi pengguna lain, lalu coba lagi. Sampai ini selesai, drive TIDAK dipantau.',
+    mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY);
+end;
+
+function MarkedForDeletion: Boolean;
+begin
+  Result := RegValueExists(HKLM64, ServiceKey, 'DeleteFlag');
 end;
 
 { Stopping takes up to 30 seconds and starting up to 60. }
@@ -163,7 +195,7 @@ var
 begin
   for I := 1 to 90 do begin
     Now := ServiceState(True);
-    if (Now = StateRunning) or (Now = StateAbsent) or RegValueExists(HKLM64, ServiceKey, 'DeleteFlag') then
+    if (Now = StateRunning) or (Now = StateAbsent) or MarkedForDeletion then
       Exit;
     Sleep(1000);
   end;
@@ -218,6 +250,86 @@ begin
   Log(Text);
 end;
 
+{ Returns the value of a line of check-data. }
+function Value(const Lines, Name: String): String;
+var
+  I: Integer;
+begin
+  Result := #13#10 + Lines + #13#10;
+  I := Pos(#13#10 + Name + '=', Result);
+  if I = 0 then
+    Result := ''
+  else begin
+    Delete(Result, 1, I + Length(Name) + 2);
+    Result := Copy(Result, 1, Pos(#13#10, Result) - 1);
+  end;
+end;
+
+{ Returns why the running service works without its database, or nothing if it has it
+  open. The service itself runs either way. Restored tells that it is of the version
+  that was there before. }
+function WithoutDatabase(const App: String; const Restored: Boolean): String;
+var
+  Exe, Params, Text, Kind: String;
+begin
+  { Only the new program knows the command for certain. }
+  Exe := App + '\sentineld.exe';
+  Params := 'check-data --wait';
+  if Restored then begin
+    if FileExists(App + '\sentineld.new.exe') then
+      Exe := App + '\sentineld.new.exe';
+    Params := 'check-data';
+  end;
+  Result := '';
+  Kind := '';
+  if Sentineld(Exe, Params, Text) then begin
+    Kind := Value(Text, 'state');
+    if (Value(Text, 'in-use') = 'yes') and (Restored or (Kind = 'ready')) then
+      Exit;
+  end;
+  if Kind = '' then
+    Result := Text
+  else if Kind = 'missing' then
+    Result := 'File database tidak ada.'
+  else if Kind = 'newer' then
+    Result := 'Database berasal dari versi Optimus Sentinel yang lebih baru. Pasang versi itu untuk memakai histori lagi.'
+  else if Restored then begin { the new version can finish a migration that was cut short }
+    Result := 'Versi sebelumnya tidak membuka database, biasanya karena susunannya sudah diubah oleh versi baru. ' +
+      'Histori tidak hilang: atasi sebab kegagalan, lalu jalankan lagi installer versi {#AppVersion} ini, dan histori bisa dipakai lagi. ' +
+      'Pembacaan sampai saat itu tidak tersimpan.';
+    if Value(Text, 'backup') <> '' then
+      Result := Result + #13#10 + 'Salinan database dari sebelum perubahan: ' + Value(Text, 'backup');
+  end else if Kind = 'older' then
+    Result := 'Susunan database belum diperbarui ke versi {#AppVersion}.'
+  else
+    Result := 'Service belum membuka database.';
+  Result := Result + #13#10#13#10 + 'Service mencoba membuka database lagi pada setiap siklus dan mencatat sebabnya di ' +
+    DataDir + '\sentineld.log.';
+end;
+
+{ Tells whether somebody is logged on to this desktop. That is who gets access to the
+  API token, and sentineld could only find out after the files were copied. }
+function SessionHasUser: Boolean;
+var
+  Buffer: NativeInt;
+  Bytes: DWORD;
+  I, InfoClass: Integer;
+begin
+  Result := True;
+  for I := 1 to 2 do begin
+    InfoClass := WTSUserName;
+    if I = 2 then
+      InfoClass := WTSDomainName;
+    Buffer := 0;
+    Bytes := 0;
+    if WTSQuerySessionInformation(0, WTS_CURRENT_SESSION, InfoClass, Buffer, Bytes) then begin
+      Result := Result and (Bytes > 2); { more than the end of the text }
+      WTSFreeMemory(Buffer);
+    end else
+      Result := False;
+  end;
+end;
+
 { The new files go next to those that are already there. }
 procedure ChooseTargets;
 var
@@ -242,7 +354,7 @@ end;
 
 function Succeeded: Boolean;
 begin
-  Result := Failure = '';
+  Result := State = '';
 end;
 
 function InitializeSetup: Boolean;
@@ -269,6 +381,11 @@ begin
     Result := 'Optimus Sentinel hanya bisa dipasang di ' + ExpandConstant('{commonpf64}\OptimusSentinel') + '.';
     Exit;
   end;
+  if not SessionHasUser then begin
+    Result := 'Tidak ada pengguna yang login di sesi desktop ini, jadi tidak ada yang bisa diberi izin membaca token API. ' +
+      'Jalankan installer ini dari desktop pengguna yang akan memakai aplikasinya. Tidak ada yang diubah.';
+    Exit;
+  end;
   ChooseTargets;
   Found := ServiceState(False);
   if Found = StateUnknown then begin
@@ -279,7 +396,7 @@ begin
   HadData := DirExists(DataDir);
   UseData := HadService;
   if HadService then begin
-    if RegValueExists(HKLM64, ServiceKey, 'DeleteFlag') then
+    if MarkedForDeletion then
       Result := 'Windows belum selesai menghapus service Optimus Sentinel yang lama. ' +
         'Tutup jendela Services dan Task Manager, atau restart komputer, lalu jalankan lagi installer ini.'
     else if ForeignProgram <> '' then
@@ -292,12 +409,14 @@ begin
     { Without this, /SILENT alone would still show the question. }
     if not WizardSilent then
       UseData := SuppressibleMsgBox('Pakai data lama di ' + DataDir + '?' + #13#10#13#10 +
-        'Folder itu berisi histori dan pengaturan, tetapi service Optimus Sentinel tidak terpasang. Pilih Ya hanya bila ' +
-        'folder itu memang dari pemasangan Anda sebelumnya. Program tidak bisa memastikan siapa yang membuatnya.' + #13#10#13#10 +
-        'Bila Anda memilih Tidak, pemasangan dibatalkan.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+        'Folder itu berisi histori dan pengaturan, tetapi service Optimus Sentinel tidak terpasang.' + #13#10#13#10 +
+        'Pilih Ya bila Optimus Sentinel pernah dipasang di komputer ini, juga bila pemasangan sebelumnya gagal atau terhenti. ' +
+        'Pilih Tidak bila Anda tidak mengenali folder itu, karena program tidak bisa memastikan siapa yang membuatnya. ' +
+        'Pemasangan lalu dibatalkan, dan tidak ada yang diubah.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
     if not UseData then
-      Result := 'Pemasangan dibatalkan, karena sudah ada folder data di ' + DataDir + '. Tidak ada yang diubah.' + #13#10#13#10 +
-        'Untuk memulai tanpa data lama, pindahkan atau hapus folder itu, lalu jalankan lagi installer ini.';
+      Result := 'Pemasangan dibatalkan, dan tidak ada yang diubah. Service Optimus Sentinel tidak terpasang, jadi drive tidak dipantau.' + #13#10#13#10 +
+        'Untuk mempertahankan histori dan pengaturan di ' + DataDir + ', jalankan lagi installer ini tanpa mode senyap dan pilih Ya.' + #13#10#13#10 +
+        'Hanya bila data itu memang tidak diinginkan, pindahkan folder itu ke tempat lain sebelum menjalankan lagi installer ini.';
   end;
 end;
 
@@ -350,33 +469,43 @@ begin
   end;
 end;
 
-{ Returns why it failed. Changed tells whether the old service may be gone. }
+{ Returns why it failed. Changed tells whether Recover has something to undo. }
 function ReplaceService(const App: String; var Changed: Boolean): String;
 var
   NewExe, Text, Params: String;
 begin
   NewExe := App + '\' + ServiceTarget;
-  if HadService and not Sentineld(NewExe, 'precheck', Account) then begin
+  if not Sentineld(NewExe, 'precheck', Account) then begin
     Result := Account;
+    Account := '';
     Exit;
   end;
-  if not (Remove(App + '\sentineld.old.exe') and Remove(App + '\sentinel.old.exe')) then begin
+  if HadService and Sentineld(NewExe, 'check-data', Text) and (Value(Text, 'state') = 'newer') then begin
+    Result := 'Database di ' + DataDir + ' berasal dari versi Optimus Sentinel yang lebih baru, dan versi {#AppVersion} tidak bisa membukanya.';
+    Exit;
+  end;
+  { Without a program to replace, an .old.exe is what an interrupted attempt left of the
+    old version. }
+  if (ServiceTarget <> 'sentineld.exe') and not Remove(App + '\sentineld.old.exe') or
+    (AppTarget <> 'sentinel.exe') and not Remove(App + '\sentinel.old.exe') then begin
     Result := 'File dari pemasangan sebelumnya masih dipakai: ' + App + '\*.old.exe';
     Exit;
   end;
+  AppClosed := True;
   if not Sentineld(NewExe, 'close-app', Text) then begin
     Result := Text;
     Exit;
   end;
+  AppClosed := Text <> 'Aplikasi yang ditutup: 0';
 
+  Changed := True;
   if HadService then begin
-    Changed := True;
     { The old program, or the new one if the old one was missing. }
     if not Sentineld(App + '\sentineld.exe', 'uninstall', Text) then begin
       Result := Text;
       Exit;
     end;
-    if not ServiceGone then begin
+    if not ServiceGone(True) then begin
       Result := 'Windows belum selesai menghapus service yang lama. Mungkin jendela Services atau Task Manager masih terbuka.';
       Exit;
     end;
@@ -398,23 +527,64 @@ end;
 procedure Recover(const App: String);
 var
   Text: String;
+  HasOld: Boolean;
 begin
-  if FileExists(App + '\sentineld.old.exe') then begin
-    if ServiceState(False) <> StateAbsent then
-      Sentineld(App + '\sentineld.exe', 'uninstall', Text);
-    ServiceGone;
-  end;
+  HasOld := FileExists(App + '\sentineld.old.exe');
+  if HasOld and (ServiceState(False) <> StateAbsent) then
+    Sentineld(App + '\sentineld.exe', 'uninstall', Text);
   SwapOut(App + '\sentineld');
   SwapOut(App + '\sentinel');
   if ServiceState(False) <> StateAbsent then
-    StartAgain
-  else if ServiceTarget <> 'sentineld.exe' then
-    Sentineld(App + '\sentineld.exe', 'install --user "' + Account + '" --use-existing-data', Text);
+    StartAgain;
+  { It can neither be started nor installed before it is gone. }
+  if MarkedForDeletion and not ServiceGone(True) then
+    Unrestored := 'Windows belum selesai menghapus service yang lama.'
+  else if ServiceState(False) <> StateAbsent then begin
+    if ServiceState(False) <> StateRunning then
+      Unrestored := 'Service yang lama tidak mau berjalan lagi.';
+  end else if HasOld or (ServiceTarget <> 'sentineld.exe') then begin
+    TokenMoved := Sentineld(App + '\sentineld.exe', 'install --user "' + Account + '" --use-existing-data', Text);
+    if not TokenMoved then
+      Unrestored := Text;
+  end;
+end;
+
+{ Tells the user what works after a failure, in State, and more about it in the result. }
+function Explain(const App: String): String;
+var
+  Text: String;
+begin
+  Result := '';
+  if ServiceState(False) = StateRunning then begin
+    State := 'Versi {#AppVersion} tidak terpasang. Service dari versi sebelumnya berjalan, jadi drive tetap dipantau.';
+    Text := WithoutDatabase(App, True);
+    if Text = '' then
+      State := State + ' Histori dan pengaturan tetap dipakai.'
+    else begin
+      State := State + #13#10#13#10 + '{#NoDatabase}';
+      Result := Result + #13#10#13#10 + Text;
+    end;
+  end else begin
+    State := 'PERHATIAN: drive TIDAK dipantau sekarang, karena service Optimus Sentinel tidak berjalan.' + #13#10#13#10 +
+      'Atasi sebab kegagalan atau restart komputer, lalu jalankan lagi installer ini.';
+    if DirExists(DataDir) then begin
+      if ServiceState(False) = StateAbsent then
+        State := State + ' Pilih Ya bila installer bertanya apakah data lama dipakai, supaya histori dan pengaturan tetap ada.';
+      Result := Result + #13#10#13#10 + 'Folder data ' + DataDir + ' tidak dihapus.';
+    end;
+    if Unrestored <> '' then
+      Result := Result + #13#10#13#10 + 'Service juga tidak bisa dikembalikan seperti semula: ' + Unrestored;
+  end;
+  if AppClosed then
+    State := State + #13#10#13#10 + 'Jendela dan ikon notifikasi Optimus Sentinel sudah ditutup. ' +
+      'Setelah service berjalan, buka lagi lewat Start Menu, Optimus Sentinel.';
+  if TokenMoved then
+    Result := Result + #13#10#13#10 + 'Service dipasang ulang untuk ' + Account + ', jadi izin membaca token API sekarang milik akun itu.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  App: String;
+  App, Details: String;
   Changed: Boolean;
 begin
   if CurStep <> ssPostInstall then
@@ -430,6 +600,12 @@ begin
   if Failure = '' then begin
     Remove(App + '\sentineld.old.exe');
     Remove(App + '\sentinel.old.exe');
+    WizardForm.StatusLabel.Caption := 'Memeriksa database...';
+    Details := WithoutDatabase(App, False);
+    if Details <> '' then begin
+      State := 'Versi {#AppVersion} terpasang dan drive dipantau.' + #13#10#13#10 + '{#NoDatabase}';
+      SuppressibleMsgBox(State + #13#10#13#10 + Details, mbError, MB_OK, IDOK);
+    end;
     Exit;
   end;
 
@@ -438,36 +614,43 @@ begin
     try
       Recover(App);
     except
-      Log(GetExceptionMessage);
+      Unrestored := GetExceptionMessage;
     end;
   end;
-  if ServiceState(False) = StateRunning then
-    State := 'Versi baru tidak terpasang. Service dari versi sebelumnya berjalan, jadi drive tetap dipantau.'
-  else begin
-    State := 'PERHATIAN: drive TIDAK dipantau sekarang, karena service Optimus Sentinel tidak berjalan.' + #13#10#13#10 +
-      'Atasi sebab di atas atau restart komputer, lalu jalankan lagi installer ini.';
-    if not HadService and not HadData and DirExists(DataDir) then
-      State := State + ' Folder data sudah dibuat oleh pemasangan ini, jadi jawab Ya bila installer bertanya apakah data lama dipakai.';
-  end;
-  if Changed then
-    State := State + #13#10#13#10 + 'Histori dan pengaturan tetap ada di ' + DataDir + '.';
-  SuppressibleMsgBox('Service Optimus Sentinel versi {#AppVersion} tidak bisa dipasang.' + #13#10#13#10 + Failure + #13#10#13#10 + State,
+  Details := Explain(App);
+  SuppressibleMsgBox('Optimus Sentinel versi {#AppVersion} tidak bisa dipasang.' + #13#10#13#10 + Failure + #13#10#13#10 + State + Details,
     mbCriticalError, MB_OK, IDOK);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpFinished) and (Failure <> '') then begin
-    WizardForm.FinishedHeadingLabel.Caption := 'Pemasangan gagal';
-    WizardForm.FinishedLabel.Caption := State;
-  end;
+  if (CurPageID <> wpFinished) or (State = '') then
+    Exit;
+  WizardForm.FinishedHeadingLabel.Caption := 'Pemasangan gagal';
+  if Failure = '' then
+    WizardForm.FinishedHeadingLabel.Caption := 'Terpasang, tetapi tanpa database';
+  WizardForm.FinishedLabel.Caption := State;
+  WizardForm.FinishedLabel.AdjustHeight;
 end;
 
 function GetCustomSetupExitCode: Integer;
 begin
   Result := 0;
   if Failure <> '' then
-    Result := FailedExitCode;
+    Result := FailedExitCode
+  else if State <> '' then
+    Result := NoDatabaseExitCode;
+end;
+
+{ Setup looks at the mutex itself, but the uninstaller does not. }
+function InitializeUninstall: Boolean;
+begin
+  Result := not CheckForMutexes(SetupRuns);
+  if Result then
+    CreateMutex(SetupRuns)
+  else
+    SuppressibleMsgBox('Installer atau penghapus Optimus Sentinel sedang berjalan. Tunggu sampai selesai, lalu coba lagi. Tidak ada yang diubah.',
+      mbError, MB_OK, IDOK);
 end;
 
 procedure RefuseUninstall(const Reason: String);
@@ -485,7 +668,8 @@ procedure AskAboutData(const Exe: String);
 var
   Text: String;
 begin
-  if UninstallSilent or not DirExists(DataDir) then
+  { A service from another folder uses the same data. }
+  if UninstallSilent or not DirExists(DataDir) or (ForeignProgram <> '') then
     Exit;
   if SuppressibleMsgBox('Hapus juga histori dan pengaturan?' + #13#10#13#10 +
     'Bila Ya, folder ' + DataDir + ' dihapus beserta seluruh isinya, dan itu tidak bisa dibatalkan. ' +
@@ -493,7 +677,10 @@ begin
     'Catatan notifikasi dan berkas jendela tiap pengguna di %LOCALAPPDATA%\OptimusSentinel tidak ikut dihapus.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then
     Exit;
-  if not Sentineld(Exe, 'delete-data --yes', Text) then
+  if not ServiceGone(False) then
+    SuppressibleMsgBox('Windows belum selesai menghapus service Optimus Sentinel, jadi folder data ' + DataDir + ' TIDAK dihapus.' + #13#10#13#10 +
+      'Tutup jendela Services dan Task Manager, atau restart komputer, lalu hapus sendiri folder itu.', mbError, MB_OK, IDOK)
+  else if not Sentineld(Exe, 'delete-data --yes', Text) then
     SuppressibleMsgBox('Folder data tidak dihapus, atau tidak seluruhnya. Periksa sendiri ' + DataDir + '.' + #13#10#13#10 + Text,
       mbError, MB_OK, IDOK);
 end;

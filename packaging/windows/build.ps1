@@ -85,15 +85,28 @@ try {
     [IO.File]::WriteAllText((Join-Path $winres 'winres.json'), $json)
     Invoke-Step 'Informasi versi sentinel.exe' { go run $goWinres patch --in (Join-Path $winres 'winres.json') --no-backup $app }
 
+    # The service has a console and no window, so it only gets the version.
+    $version = ($json | ConvertFrom-Json).RT_VERSION
+    $text = $version.'#1'.'0000'.info.'0421'
+    $text.FileDescription = 'Optimus Sentinel Service'
+    $text.InternalName = 'sentineld'
+    $text.OriginalFilename = 'sentineld.exe'
+    $text.Comments = 'Service pemantau kondisi drive'
+    [IO.File]::WriteAllText((Join-Path $winres 'sentineld.json'), (@{ RT_VERSION = $version } | ConvertTo-Json -Depth 10))
+    Invoke-Step 'Informasi versi sentineld.exe' { go run $goWinres patch --in (Join-Path $winres 'sentineld.json') --no-backup $service }
+
     Invoke-Step 'Teks lisensi' { go run ./internal/licenses --out (Join-Path $build 'LISENSI-PIHAK-KETIGA.txt') }
 
     foreach ($program in $service, $app) {
+        $global:LASTEXITCODE = $null
         $told = (& $program --version | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "$program --version gagal dengan kode '$LASTEXITCODE'." }
         if ($told -ne $Version) { throw "$program menyebut versi '$told', bukan $Version." }
-    }
-    $info = (Get-Item -LiteralPath $app).VersionInfo
-    if ($info.FileVersion -ne $Version -or $info.FileVersionRaw -ne [version]"$Version.0") {
-        throw "Informasi versi sentinel.exe salah: $($info.FileVersion), $($info.FileVersionRaw)."
+        $info = (Get-Item -LiteralPath $program).VersionInfo
+        if ($info.FileVersion -ne $Version -or $info.FileVersionRaw -ne [version]"$Version.0" -or
+            $info.OriginalFilename -ne (Split-Path -Leaf $program)) {
+            throw "Informasi versi $program salah: $($info.FileVersion), $($info.FileVersionRaw), $($info.OriginalFilename)."
+        }
     }
 
     Invoke-Step 'Inno Setup' {

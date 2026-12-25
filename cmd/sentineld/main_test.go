@@ -18,6 +18,7 @@ import (
 	"optimus-sentinel/internal/model"
 	"optimus-sentinel/internal/scoring"
 	"optimus-sentinel/internal/service"
+	"optimus-sentinel/internal/store"
 	"optimus-sentinel/internal/version"
 )
 
@@ -29,6 +30,7 @@ func TestMain(m *testing.M) {
 	installService = func(service.InstallOptions) (service.Installed, error) { panic("a test reached the service manager") }
 	uninstallService = func() error { panic("a test reached the service manager") }
 	precheck = func() (string, error) { panic("a test looked at the installation") }
+	checkData = func(bool) (store.State, error) { panic("a test looked at the database of the service") }
 	closeApp = func() (int, error) { panic("a test closed programs") }
 	deleteData = func() error { panic("a test deleted the data folder") }
 	report := os.Getenv(fakeEnv)

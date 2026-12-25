@@ -14,6 +14,7 @@ import (
 
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/store"
 )
 
 // What the Windows installer needs besides Install and Uninstall. It is here and not
@@ -56,6 +57,32 @@ func (in *installer) precheck() (account string, err error) {
 		return "", fmt.Errorf("smartctl tidak dipakai: %w", err)
 	}
 	return account, nil
+}
+
+var dataPatience = 15 * time.Second
+
+// CheckData tells whether this program can read the database of the service and whether
+// a program has it open. The service also runs without its database, so that it is not
+// enough to look at the service. It changes nothing. With wait it gives the service some
+// time to open and migrate the database.
+func CheckData(wait bool) (store.State, error) {
+	patience := time.Duration(0)
+	if wait {
+		patience = dataPatience
+	}
+	return checkData(filepath.Join(platform.DefaultDataDir(), dbName), patience)
+}
+
+func checkData(path string, patience time.Duration) (store.State, error) {
+	for end := time.Now().Add(patience); ; time.Sleep(200 * time.Millisecond) {
+		s, err := store.Check(path)
+		if err == nil && s.InUse && s.Version >= s.Supported || !time.Now().Before(end) {
+			if err != nil {
+				err = fmt.Errorf("database tidak bisa dibaca: %w", err)
+			}
+			return s, err
+		}
+	}
 }
 
 // DeleteData deletes the data folder. It refuses while the service is installed, and
@@ -115,10 +142,8 @@ var (
 	pPostMessage  = windows.NewLazySystemDLL("user32.dll").NewProc("PostMessageW")
 
 	// Replaced in tests.
-	askToClose = closeWindows
-	openApp    = func(pid uint32) (windows.Handle, error) {
-		return windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
-	}
+	askToClose  = closeWindows
+	openProcess = func(access, pid uint32) (windows.Handle, error) { return windows.OpenProcess(access, false, pid) }
 )
 
 func closeApp(path string) (closed int, err error) {
@@ -131,7 +156,7 @@ func closeApp(path string) (closed int, err error) {
 	}
 	// The window starts the icon, so one more may appear while the others are closed.
 	for range 5 {
-		found, err := closeAll(target)
+		found, err := closeAll(path, target)
 		if err != nil || found == 0 {
 			return closed, err
 		}
@@ -140,31 +165,36 @@ func closeApp(path string) (closed int, err error) {
 	return closed, fmt.Errorf("%s terus dimulai lagi", appFile)
 }
 
-func closeAll(target os.FileInfo) (found int, err error) {
+func closeAll(path string, target os.FileInfo) (found int, err error) {
 	pids, err := processes(target.Name())
 	if err != nil {
 		return 0, err
 	}
-	// The handle keeps the id from passing on to another process.
-	open := map[uint32]windows.Handle{}
+	var handles []windows.Handle
 	defer func() {
-		for _, h := range open {
+		for _, h := range handles {
 			windows.CloseHandle(h)
 		}
 	}()
+	open := map[uint32]windows.Handle{}
 	for _, pid := range pids {
-		h, err := openApp(pid)
-		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) { // it has ended
+		h, err := openProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, pid)
+		if err != nil {
+			// It has ended, or it is protected even from an administrator, which the
+			// program of this folder is not.
 			continue
 		}
-		if err != nil {
-			return 0, fmt.Errorf("proses %s dengan ID %d tidak bisa diperiksa: %w", appFile, pid, err)
+		handles = append(handles, h) // keeps the id from passing on to another process
+		if !runs(h, path, target) {
+			continue
 		}
-		if runs(h, target) {
-			open[pid] = h
-		} else {
-			windows.CloseHandle(h)
+		if h, err = openProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, pid); errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			continue // it has ended
+		} else if err != nil {
+			return 0, fmt.Errorf("proses %s dengan ID %d tidak bisa ditutup: %w", appFile, pid, err)
 		}
+		handles = append(handles, h)
+		open[pid] = h
 	}
 	for pid := range open {
 		askToClose(pid)
@@ -210,16 +240,27 @@ func processes(name string) ([]uint32, error) {
 	return pids, nil
 }
 
-// runs tells whether the program of a process is the target. A program whose path or
-// file cannot be read is not.
-func runs(process windows.Handle, target os.FileInfo) bool {
+// runs tells whether the program of a process is the target, whose path is own. A
+// program whose path or file cannot be read is not.
+func runs(process windows.Handle, own string, target os.FileInfo) bool {
 	path := make([]uint16, windows.MAX_LONG_PATH)
 	size := uint32(len(path))
 	if windows.QueryFullProcessImageName(process, 0, &path[0], &size) != nil {
 		return false
 	}
-	info, err := os.Stat(windows.UTF16ToString(path[:size]))
+	// Looking at a file on a server would send the credentials of the administrator there.
+	name := windows.UTF16ToString(path[:size])
+	if !sameDrive(name, own) {
+		return false
+	}
+	info, err := os.Stat(name)
 	return err == nil && os.SameFile(info, target)
+}
+
+// sameDrive tells whether both are absolute paths on the same drive letter.
+func sameDrive(path, own string) bool {
+	drive := filepath.VolumeName(path)
+	return len(drive) == 2 && drive[1] == ':' && filepath.IsAbs(path) && strings.EqualFold(drive, filepath.VolumeName(own))
 }
 
 // closeWindows asks the icon and the window of a process to close. Both do so.
@@ -242,7 +283,7 @@ func closeWindows(pid uint32) {
 }
 
 // seeAllProcesses lets an administrator open the processes of other users. Without it
-// those are reported as processes that cannot be checked.
+// those are skipped.
 func seeAllProcesses() {
 	var token windows.Token
 	if windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES, &token) != nil {

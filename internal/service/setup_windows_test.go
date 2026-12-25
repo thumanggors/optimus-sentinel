@@ -16,6 +16,7 @@ import (
 
 	"optimus-sentinel/internal/config"
 	"optimus-sentinel/internal/platform"
+	"optimus-sentinel/internal/store"
 )
 
 func TestPrecheck(t *testing.T) {
@@ -231,23 +232,149 @@ func TestCloseApp(t *testing.T) {
 	}
 }
 
-func TestCloseAppThatCannotBeChecked(t *testing.T) {
-	old := openApp
-	t.Cleanup(func() { openApp = old })
+// Access is asked for in two steps, so that a protected program of the same name but
+// from another folder does not matter.
+func TestCloseAppAndAccess(t *testing.T) {
+	old := openProcess
+	t.Cleanup(func() { openProcess = old })
 	self, err := os.Executable()
 	must(t, err)
-	dir := t.TempDir()
-	path := filepath.Join(dir, appFile)
 	data, err := os.ReadFile(self)
 	must(t, err)
-	must(t, os.WriteFile(path, data, 0o700))
-	app := startApp(t, path)
-	openApp = func(uint32) (windows.Handle, error) { return 0, windows.ERROR_ACCESS_DENIED }
-	if _, err := closeApp(path); !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !app.running() {
-		t.Errorf("err %v", err)
+	start := func() (string, *testApp) {
+		path := filepath.Join(t.TempDir(), appFile)
+		must(t, os.WriteFile(path, data, 0o700))
+		return path, startApp(t, path)
 	}
-	openApp = func(uint32) (windows.Handle, error) { return 0, windows.ERROR_INVALID_PARAMETER } // it just ended
-	if n, err := closeApp(path); n != 0 || err != nil {
-		t.Errorf("ended: %d, %v", n, err)
+	path, app := start()
+	_, foreign := start()
+	var refuse func(access, pid uint32) error
+	openProcess = func(access, pid uint32) (windows.Handle, error) {
+		if err := refuse(access, pid); err != nil {
+			return 0, err
+		}
+		return old(access, pid)
+	}
+
+	mayQuery := func(access, _ uint32) error {
+		if access != windows.PROCESS_QUERY_LIMITED_INFORMATION {
+			return windows.ERROR_ACCESS_DENIED
+		}
+		return nil
+	}
+	refuse = mayQuery
+	if _, err := closeApp(path); !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !app.running() {
+		t.Errorf("own program cannot be closed: %v", err)
+	}
+	for _, gone := range []error{windows.ERROR_INVALID_PARAMETER, windows.ERROR_ACCESS_DENIED} {
+		refuse = func(uint32, uint32) error { return gone }
+		if n, err := closeApp(path); n != 0 || err != nil {
+			t.Errorf("%v: %d, %v", gone, n, err)
+		}
+	}
+	oldAsk := askToClose
+	t.Cleanup(func() { askToClose = oldAsk })
+	askToClose = func(uint32) { app.stdin.Close() }
+	refuse = func(access, pid uint32) error {
+		if int(pid) == foreign.cmd.Process.Pid {
+			return mayQuery(access, pid)
+		}
+		return nil
+	}
+	if n, err := closeApp(path); n != 1 || err != nil || !foreign.running() {
+		t.Errorf("protected program of another folder: %d, %v", n, err)
+	}
+}
+
+// A file on a server must not even be looked at.
+func TestOnlyProgramsOfTheSameDrive(t *testing.T) {
+	const own = `C:\Program Files\OptimusSentinel\sentinel.exe`
+	for path, want := range map[string]bool{
+		own: true,
+		`c:\PROGRA~1\OptimusSentinel\sentinel.exe`: true,
+		`D:\sentinel.exe`:                          false,
+		`\\server\share\sentinel.exe`:              false,
+		`\\?\UNC\server\share\sentinel.exe`:        false,
+		`\\?\C:\sentinel.exe`:                      false,
+		`\Device\Mup\server\share\sentinel.exe`:    false,
+		`C:sentinel.exe`:                           false,
+		``:                                         false,
+	} {
+		if sameDrive(path, own) != want {
+			t.Errorf("%q: %t", path, !want)
+		}
+	}
+	if sameDrive(`\\server\share\a.exe`, `\\server\share\sentinel.exe`) {
+		t.Error("own folder on a server")
+	}
+}
+
+// atStart runs a service on dir and returns what checkData found as soon as the service
+// reported that it runs, and what it found later.
+func atStart(t *testing.T, dir string) (state store.State, err error, later func() (store.State, error)) {
+	s := newSetup(t)
+	s.DataDir = dir
+	started := make(chan struct{})
+	s.Started = func() {
+		state, err = checkData(filepath.Join(dir, dbName), 0)
+		close(started)
+	}
+	r := launch(t, s)
+	<-started
+	return state, err, func() (store.State, error) {
+		must(t, r.stop())
+		return checkData(filepath.Join(dir, dbName), 0)
+	}
+}
+
+func TestCheckData(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, dbName)
+	if s, err := checkData(path, 0); err != nil || s.Exists {
+		t.Errorf("missing: %+v, %v", s, err)
+	}
+	s, err, later := atStart(t, dir)
+	if err != nil || !s.InUse || s.Version != s.Supported {
+		t.Errorf("service runs: %+v, %v", s, err)
+	}
+	if s, err := later(); err != nil || s.InUse || s.Version != s.Supported {
+		t.Errorf("service ended: %+v, %v", s, err)
+	}
+
+	// It runs, but refuses the database.
+	execDB(t, dir, `INSERT INTO schema_migrations VALUES (99, '')`)
+	if s, err, _ := atStart(t, dir); err != nil || s.InUse || s.Version != 99 {
+		t.Errorf("service refuses the database: %+v, %v", s, err)
+	}
+	dir = t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, dbName), []byte("damaged"), 0o600))
+	if s, err, _ := atStart(t, dir); err == nil {
+		t.Errorf("damaged: %+v", s)
+	}
+}
+
+func TestCheckDataWaits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), dbName)
+	opened := make(chan *store.Store, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		db, err := store.Open(path)
+		if err == nil {
+			_, err = db.Devices() // as the service does
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		opened <- db
+	}()
+	s, err := checkData(path, 30*time.Second)
+	db := <-opened
+	if err != nil || !s.InUse || s.Version != s.Supported {
+		t.Errorf("waiting: %+v, %v", s, err)
+	}
+	must(t, db.Close())
+	start := time.Now()
+	if s, err := checkData(path, 400*time.Millisecond); err != nil || s.InUse || time.Since(start) < 400*time.Millisecond {
+		t.Errorf("nobody opens it: %+v, %v after %v", s, err, time.Since(start))
 	}
 }

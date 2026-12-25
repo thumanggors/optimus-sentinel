@@ -124,13 +124,13 @@ Installer ini belum pernah dijalankan, lihat [Status pengujian](#status-pengujia
 
 Program dipasang ke `C:\Program Files\OptimusSentinel`, dan lokasinya tidak bisa diganti. Installer memasang dan memulai service, membuat pintasan di Start Menu, dan memulai ikon notifikasi saat pengguna mana pun login. Ikon itu tidak muncul untuk akun yang tidak bisa membaca token.
 
-Bila folder data sudah ada tetapi service tidak terpasang, installer bertanya apakah data itu dipakai. Pilih Ya hanya bila folder itu dari pemasangan Anda sebelumnya. Bila Tidak, pemasangan dibatalkan.
+Bila folder data sudah ada tetapi service tidak terpasang, installer bertanya apakah data itu dipakai. Pilih Ya bila Optimus Sentinel pernah dipasang di komputer ini, juga bila pemasangan sebelumnya gagal atau terhenti: histori dan pengaturan lalu tetap dipakai. Bila Tidak, pemasangan dibatalkan dan tidak ada yang diubah. Pindahkan folder itu hanya bila datanya memang tidak diinginkan.
 
 ### Memperbarui
 
 Jalankan installer versi baru. Pemasangan dengan tangan di folder yang sama juga diperbarui dengan cara ini. Histori, pengaturan, dan token tetap dipakai, sedangkan izin membaca token pindah ke pengguna yang sedang login. Service lama tetap berjalan sampai semua file baru sudah disalin dan diperiksa. Sesudah itu aplikasi ditutup di semua sesi pengguna, dan service diganti; selama penggantian drive tidak dipantau.
 
-Bila penggantian gagal, installer mencoba memasang kembali versi lama, lalu menyebutkan apakah drive masih dipantau. Bila installer terhenti di tengah penggantian, misalnya karena listrik padam, jalankan installer lagi dan jawab Ya untuk pertanyaan data lama. Sebelum versi baru mengubah susunan database, salinannya disimpan sebagai `sentinel.db.bak-v...` di folder data. Versi lama tidak bisa membuka database yang sudah diubah.
+Bila penggantian gagal, installer mencoba memasang kembali versi lama, lalu menyebutkan apakah drive masih dipantau dan apakah histori bisa dipakai. Bila Windows belum selesai menghapus service lama, installer meminta Anda menutup jendela Services dan Task Manager. Bila installer terhenti di tengah penggantian, misalnya karena listrik padam, jalankan installer lagi dan jawab Ya untuk pertanyaan data lama. Sebelum versi baru mengubah susunan database, salinannya disimpan sebagai `sentinel.db.bak-v...` di folder data. Versi lama tidak bisa membuka database yang sudah diubah. Bila versi lama terpaksa dipasang kembali sesudah itu, ia memantau tanpa histori, dashboard, dan notifikasi desktop. Histori tidak hilang: jalankan lagi installer versi baru, dan versi baru membuka database yang sama. Installer tidak mengembalikan salinan itu sendiri.
 
 ### Tanpa pertanyaan
 
@@ -138,22 +138,22 @@ Dengan `/VERYSILENT /SUPPRESSMSGBOXES`, installer tidak menampilkan apa pun dan 
 
 | Kode keluar | Arti |
 |---|---|
-| 0 | Terpasang, dan service berjalan |
+| 0 | Terpasang, service berjalan, dan database dipakai |
 | 1 | smartmontools belum terpasang, atau installer tidak bisa dimulai |
-| 7 | Dihentikan sebelum ada yang diubah |
+| 7 | Dihentikan sebelum ada yang diubah, misalnya karena tidak ada pengguna yang login di desktop |
 | 10 | Service versi baru tidak bisa dipasang. Log installer di `%TEMP%` menyebut sebabnya dan keadaan service |
+| 11 | Terpasang dan drive dipantau, tetapi service tidak bisa memakai database. Sebabnya ada di log installer dan di `sentineld.log` |
 | Lainnya | Pemasangan gagal, lihat [daftar Inno Setup](https://jrsoftware.org/ishelp/topic_setupexitcodes.htm) |
 
 ### Menghapus
 
-Hapus "Optimus Sentinel" lewat Settings, Apps. Aplikasi ditutup, service dan program dihapus, lalu ada pertanyaan apakah histori dan pengaturan ikut dihapus. Bila Tidak, atau bila penghapusan dijalankan dengan `/SILENT` atau `/VERYSILENT`, folder `C:\ProgramData\OptimusSentinel` tetap ada. Folder itu juga dibiarkan bila isinya bisa diubah pengguna biasa atau memuat symlink atau junction.
+Hapus "Optimus Sentinel" lewat Settings, Apps. Aplikasi ditutup, service dan program dihapus, lalu ada pertanyaan apakah histori dan pengaturan ikut dihapus. Bila Tidak, atau bila penghapusan dijalankan dengan `/SILENT` atau `/VERYSILENT`, folder `C:\ProgramData\OptimusSentinel` tetap ada. Folder itu juga dibiarkan bila isinya bisa diubah pengguna biasa atau memuat symlink atau junction, atau bila Windows belum selesai menghapus service.
 
 Yang tidak pernah dihapus adalah `%LOCALAPPDATA%\OptimusSentinel` milik tiap pengguna, yang berisi catatan notifikasi dan berkas kerja jendela.
 
 ## Pasang sebagai service dengan tangan (Windows)
 
 Untuk pemakaian biasa, pakai [installer](#pasang-dengan-installer-windows).
-
 
 Semua perintah di bagian ini untuk PowerShell yang dibuka sebagai Administrator.
 

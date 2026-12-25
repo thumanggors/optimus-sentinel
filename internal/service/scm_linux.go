@@ -1,6 +1,10 @@
 package service
 
-import "errors"
+import (
+	"errors"
+
+	"optimus-sentinel/internal/store"
+)
 
 // ManualSteps tells how to install and remove the service here.
 const ManualSteps = `Di Linux, service dipasang lewat systemd, bukan lewat perintah ini.
@@ -32,9 +36,10 @@ func Install(InstallOptions) (Installed, error) { return Installed{}, errManual 
 func Uninstall() error { return errManual }
 
 // The parts for the Windows installer are not available on Linux either.
-func Precheck() (string, error) { return "", errManual }
-func CloseApp() (int, error)    { return 0, errManual }
-func DeleteData() error         { return errManual }
+func Precheck() (string, error)           { return "", errManual }
+func CheckData(bool) (store.State, error) { return store.State{}, errManual }
+func CloseApp() (int, error)              { return 0, errManual }
+func DeleteData() error                   { return errManual }
 
 // Host does nothing: systemd needs no protocol, and keeps what is written to stderr.
 func Host(Program) (code int, hosted bool) { return 0, false }
