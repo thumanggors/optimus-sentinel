@@ -429,6 +429,10 @@ Alert dikirim satu per satu, mulai dari yang paling berat, setelah semua drive s
 - Pada `once`, alert yang gagal terkirim tetap tersimpan di database, tetapi pengirimannya tidak diulang pada proses berikutnya. Pengecualiannya alert kritis yang masih terbuka, yang diingatkan lagi setelah 24 jam.
 - Database tidak pernah dibersihkan otomatis.
 
+## Lisensi
+
+Optimus Sentinel dirilis dengan [lisensi MIT](LICENSE).
+
 ## Lisensi pustaka
 
 Teks lisensi semua yang dimuat kedua program Windows ikut dipasang sebagai `LISENSI-PIHAK-KETIGA.txt`: Go, modul Go, paket npm di dashboard, dan `WebView2Loader.dll` dari Microsoft. `build.ps1` membuat file itu dengan `go run ./internal/licenses --out <file>`, yang gagal bila ada yang tidak punya teks lisensi. Bila program dibagikan tanpa installer, sertakan file itu.
